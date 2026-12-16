@@ -245,8 +245,6 @@ final class PlaybackController {
     var automaticSkips = 0
     var deferredNetworkRecovery: (entryID: String, position: Double, generation: UInt64)?
     var streamRecoveryPathChanges = 0
-    /// Recommendations that have had their one Automix ordering pass.
-    var settledAutoplayIds: Set<String> = []
     /// The selection whose load is in flight, cleared once it lands or fails.
     var loadingGeneration: UInt64?
     var isBuffering: Bool { state == .buffering }
@@ -317,19 +315,9 @@ final class PlaybackController {
         }
     }
     var shuffleEnabled = false
-    /// AutoPlay tail removed while repeat-all is on, put back when it ends —
-    /// upstream `repeatAllStash`. Taken once per stretch of ALL so OFF→ALL→ONE
-    /// does not overwrite a full stash with the empty tail the first step left.
-    var repeatAllStash: [QueueEntry] = []
-    /// `id` of the track that was current when [repeatAllStash] was taken.
-    var repeatAllStashSeed: String?
-    @ObservationIgnored var autoplayRefresh = AutoplayRefreshState()
     @ObservationIgnored var queueEditRevision: UInt64 = 0
     @ObservationIgnored var sequencingTask: Task<Void, Never>?
     @ObservationIgnored var sequencingGeneration: UInt64 = 0
-    #if DEBUG
-    @ObservationIgnored var recommendationFetchOverride: ((String, @escaping (String?, String?) -> Void) -> Void)?
-    #endif
     var lyrics: [LyricLineDto] = []
     /// Empty when lyrics came from the file itself (EmbeddedLyrics).
     var lyricsSourceLabel: String?
@@ -406,7 +394,6 @@ final class PlaybackController {
     var sleepTask: Task<Void, Never>?
     var sleepSecondsRemaining: Int?
     var sleepAfterTrack = false
-    var autoplayEnabled = PlatformSettings.shared.getBoolean(key: "autoplay", default: true)
     var automixEnabled = PlatformSettings.shared.getBoolean(key: "smart_fade_enabled", default: true)
     var automixOnSkipEnabled = PlatformSettings.shared.getBoolean(key: "automix_on_skip", default: false)
     var hideVolumeBar = PlatformSettings.shared.getBoolean(key: "hide_volume_bar", default: false)

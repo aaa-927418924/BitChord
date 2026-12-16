@@ -431,7 +431,7 @@ struct SettingsView: View {
             buildStorageRows(&rows)
         case .playback:
             buildPlaybackRows(&rows)
-            appendMiscRows(&rows, titles: ["Play Next on Swipe", "Don’t Repeat Songs in Current Session", "Show Queue History", "Stop When Backgrounded", "Stop Music on Close"])
+            appendMiscRows(&rows, titles: ["Play Next on Swipe", "Show Queue History", "Stop When Backgrounded", "Stop Music on Close"])
         case .appearance:
             buildAppearanceRows(&rows)
             appendMiscRows(&rows, titles: ["Hide Volume Bar", "Hide Song Status", "Hide Status Bar in Player", "App Language"])

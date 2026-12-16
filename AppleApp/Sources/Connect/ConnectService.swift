@@ -187,7 +187,6 @@ final class ConnectService {
     @ObservationIgnored private var pendingPairing: PendingPairing?
     @ObservationIgnored private var publisher: Task<Void, Never>?
     @ObservationIgnored private var lastQueueKey = ""
-    @ObservationIgnored private var lastAutoplay: Bool?
     @ObservationIgnored private var lastReplayRevision = -1
     @ObservationIgnored private var lastReplaySentAt = Date.distantPast
     @ObservationIgnored private var windowStart = 0
@@ -675,11 +674,6 @@ final class ConnectService {
                 controller.shuffleEnabled = on
                 controller.applyListOrder()
             }
-        case "autoplay":
-            if let on = control.autoplay, controller.autoplayEnabled != on {
-                controller.toggleAutoplay()
-                lastAutoplay = controller.autoplayEnabled
-            }
         default:
             break
         }
@@ -756,7 +750,6 @@ final class ConnectService {
     private func startPublisherIfNeeded() {
         guard publisher == nil else { return }
         lastQueueKey = ""
-        lastAutoplay = controller?.autoplayEnabled
         publisher = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 self?.publish(force: false)
@@ -769,7 +762,6 @@ final class ConnectService {
         publisher?.cancel()
         publisher = nil
         lastQueueKey = ""
-        lastAutoplay = nil
         lastReplayRevision = -1
         lastReplaySentAt = Date.distantPast
         windowStart = 0
@@ -788,14 +780,6 @@ final class ConnectService {
         let stateWire = state.wire()
         for session in sessions.values {
             session.sendSealed(stateWire)
-        }
-
-        if let lastAutoplay, lastAutoplay != controller.autoplayEnabled {
-            self.lastAutoplay = controller.autoplayEnabled
-            let wire: [String: Any] = ["t": "control", "action": "autoplay", "autoplay": controller.autoplayEnabled]
-            for session in sessions.values { session.sendSealed(wire) }
-        } else if lastAutoplay == nil {
-            lastAutoplay = controller.autoplayEnabled
         }
 
         let queue = snapshotQueue(controller)

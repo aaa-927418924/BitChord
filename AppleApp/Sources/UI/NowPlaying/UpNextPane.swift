@@ -25,8 +25,7 @@ struct UpNextPane: View {
 
     /// The queue list, one layout on every platform: "Queue" with Clear, a
     /// "Now playing" section for the current track, "Up next" with drag
-    /// handles left and remove buttons right, the AutoPlay section, and a
-    /// Lyrics link at the foot. iPad and mac used to render a separate
+    /// handles left and remove buttons right, and a Lyrics link at the foot. iPad and mac used to render a separate
     /// "Continue Playing" list (no sections, swipe-only delete); the two
     /// layouts disagreed about what a queue is, so there is one now.
     @ViewBuilder
@@ -48,7 +47,7 @@ struct UpNextPane: View {
                     .font(.title2.weight(.bold))
                     .foregroundStyle(.white)
                 Spacer()
-                if !manualUpcoming.isEmpty || !autoplayUpcoming.isEmpty {
+                if !manualUpcoming.isEmpty {
                     Button("Clear") { controller.clearUpcoming() }
                         .buttonStyle(.plain)
                         .font(.callout.weight(.semibold))
@@ -58,7 +57,7 @@ struct UpNextPane: View {
             .padding(.horizontal, 24)
             .id("queueTop")
 
-            if controller.current == nil && manualUpcoming.isEmpty && autoplayUpcoming.isEmpty {
+            if controller.current == nil && manualUpcoming.isEmpty {
                 Text("Nothing playing.")
                     .font(.callout)
                     .foregroundStyle(.white.opacity(0.55))
@@ -103,36 +102,6 @@ struct UpNextPane: View {
                             }
                             .onMove { source, dest in move(source, dest, rows: manualUpcoming) }
                             .onDelete { offsets in remove(offsets, rows: manualUpcoming) }
-                        }
-                        if controller.autoplayEnabled || !autoplayUpcoming.isEmpty {
-                            HStack(spacing: 8) {
-                                Image(.bchInfinity)
-                                    .resizable()
-                                    .scaledToFit()
-                                    .frame(width: 18, height: 18)
-                                    .foregroundStyle(.white.opacity(0.75))
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text("AutoPlay")
-                                        .font(.headline.weight(.medium))
-                                        .foregroundStyle(.white)
-                                    Text(autoplayUpcoming.isEmpty
-                                         ? "Similar music will keep playing"
-                                         : "Similar music, selected to play next")
-                                        .font(.callout)
-                                        .foregroundStyle(.white.opacity(0.55))
-                                }
-                            }
-                            .padding(.vertical, 14)
-                            .listRowBackground(Color.clear)
-                            .listRowSeparator(.hidden)
-                            .listRowInsets(EdgeInsets(top: 14, leading: 24, bottom: 14, trailing: 24))
-                            if !autoplayUpcoming.isEmpty {
-                                ForEach(Array(autoplayUpcoming.enumerated()), id: \.element.id) { localIndex, item in
-                                    queueListRow(item, section: 1, index: localIndex, rows: autoplayUpcoming)
-                                }
-                                .onMove { source, dest in move(source, dest, rows: autoplayUpcoming) }
-                                .onDelete { offsets in remove(offsets, rows: autoplayUpcoming) }
-                            }
                         }
                         Button {
                             Haptics.play(.expand)
@@ -321,15 +290,10 @@ struct UpNextPane: View {
         })
     }
 
-    private var autoplayStart: Int { controller.autoplaySectionStart }
-
-    /// Upcoming manual rows — never includes AutoPlay, never the playing track.
+    /// Upcoming rows — never the playing track.
     private var manualUpcoming: [QueueRow] {
-        rows(in: controller.firstMovableQueueIndex..<autoplayStart)
-    }
-
-    private var autoplayUpcoming: [QueueRow] {
-        rows(in: autoplayStart..<controller.queue.count)
+        guard controller.playingIndex >= 0 else { return [] }
+        return rows(in: (controller.playingIndex + 1)..<controller.queue.count)
     }
 
     private func rows(in range: Range<Int>) -> [QueueRow] {
@@ -382,7 +346,7 @@ struct UpNextPane: View {
     /// What the row-motion animation tracks: every move changes it, nothing
     /// else does.
     private var queueSignature: String {
-        (manualUpcoming.map(\.id) + autoplayUpcoming.map(\.id)).joined(separator: "|")
+        manualUpcoming.map(\.id).joined(separator: "|")
     }
 
     private func move(_ source: IndexSet, _ dest: Int, rows: [QueueRow]) {

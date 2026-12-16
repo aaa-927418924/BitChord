@@ -167,7 +167,7 @@ extension PlaybackController {
                 about: entry.id
             )
             automaticLoadEntryId = queue[next].id
-            loadCurrent(next, refreshAutoplay: true)
+            loadCurrent(next)
             return
         }
         automaticLoadEntryId = nil

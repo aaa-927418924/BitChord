@@ -12,7 +12,7 @@ import AppKit
 
 // Loading a queue entry into the engine, including Dolby Atmos.
 extension PlaybackController {
-    func loadCurrent(_ index: Int, startAt: Double? = nil, refreshAutoplay: Bool = true, freshResolution: Bool = false, reuseCurrentSource: Bool = false) {
+    func loadCurrent(_ index: Int, startAt: Double? = nil, freshResolution: Bool = false, reuseCurrentSource: Bool = false) {
         guard queue.indices.contains(index) else { return }
         startEngineIfNeeded()
         let engineStartupTask = self.engineStartupTask
@@ -85,11 +85,6 @@ extension PlaybackController {
         state = .buffering
         holdAfterLoad = false
         loadingGeneration = generation
-        if refreshAutoplay {
-            maybeAutoplay(force: true)
-        } else {
-            maybeAutoplay(lowWaterRefill: true)
-        }
         nowPlaying.updateCommands(canNext: playingIndex + 1 < queue.count || repeatMode == .all, canPrevious: true, canSeek: false)
         dolbyRenderer?.stop()
         dolbyRenderer = nil

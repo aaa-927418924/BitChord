@@ -47,7 +47,7 @@ extension PlaybackController {
             return
         }
         if current == nil {
-            if !queue.isEmpty { loadCurrent(min(playingIndex, queue.count - 1), refreshAutoplay: false) }
+            if !queue.isEmpty { loadCurrent(min(playingIndex, queue.count - 1)) }
             return
         }
         if engineLoadedId != current?.id {
@@ -56,7 +56,7 @@ extension PlaybackController {
             restoredStart = nil
             let fresh = recoveryNeedsFreshResolution
             if fresh, let current { streamRecovery.select(current.id, resetAttempts: true) }
-            loadCurrent(playingIndex, startAt: start, refreshAutoplay: false, freshResolution: fresh)
+            loadCurrent(playingIndex, startAt: start, freshResolution: fresh)
             return
         }
         if isPlaying {
@@ -270,14 +270,9 @@ extension PlaybackController {
         // re-resolving it over the network. Falls through to a full load
         // when nothing is armed.
         if trySkipToArmed(target) {
-            if userInitiated {
-                maybeAutoplay(force: true)
-            } else {
-                maybeAutoplay(lowWaterRefill: true)
-            }
             return
         }
-        loadCurrent(target, refreshAutoplay: userInitiated)
+        loadCurrent(target)
     }
 
     /// Promotes the engine's armed successor when it is the requested queue
@@ -309,7 +304,7 @@ extension PlaybackController {
         // The engine moved under a concurrent edit; converge on the target
         // with a full load rather than playing the wrong track.
         guard info.title == entry.title, info.artist == entry.artist else {
-            loadCurrent(target, refreshAutoplay: false)
+            loadCurrent(target)
             return true
         }
         // Promoting an armed successor is a new selection too. Invalidate
@@ -320,7 +315,7 @@ extension PlaybackController {
         // Ensure the promoted output is unmuted; this is idempotent for an
         // already playing session.
         do { try engine.play() } catch {
-            loadCurrent(target, refreshAutoplay: false)
+            loadCurrent(target)
             return true
         }
         let headers = sourceHeadersByPath.removeValue(forKey: info.source) ?? [:]
@@ -350,20 +345,9 @@ extension PlaybackController {
     func cycleRepeat() {
         let previous = Self.normalizedRepeat(repeatMode)
         let next: RepeatMode = previous == .one ? .all : .one
-        // Repeat-all loops the queue as it stands; AutoPlay's endless supply of
-        // new tracks is the opposite, so they come out first (upstream
-        // onRepeatModeChanged / stashAutoplayTracks). Leaving ALL — including
-        // the step ALL→ONE — puts them back when the seed track is still current.
-        if next == .all {
-            stashAutoplayTracks()
-        } else if previous == .all {
-            restoreAutoplayTracks()
-        }
         repeatMode = next
-        autoplayRefresh.invalidate()
         persistSession()
         syncEngineQueueNext()
-        maybeAutoplay(force: true)
     }
 
     func toggleShuffle() {

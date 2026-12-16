@@ -66,7 +66,7 @@ extension SettingsView {
             .accessibilityHint(automix ? "Choose the phrase length for AutoMix effects" : "Enable Automix to use phrase timing")
             if !automix { Text("Inactive · enable Automix to use phrase timing.").font(.footnote).foregroundStyle(.secondary) }
         }
-        rows.row("Smart Sequencing", "sequence", "order", "suggestions", "autoplay", "transition", "shuffle") {
+        rows.row("Smart Sequencing", "sequence", "order", "suggestions", "transition", "shuffle") {
             SettingsToggleLine(
                 glyph: .automix,
                 title: "Smart Sequencing",

@@ -11,7 +11,7 @@ extension PlaybackController {
                 streamRecovery.select(pending.entryID, resetAttempts: true)
                 SourceResolverBridge.shared.refreshPlaybackSources()
                 if let entry = current, let videoID = youtubeVideoID(for: entry) { PlayerBridge.shared.forgetPlaybackUrl(videoId: videoID) }
-                loadCurrent(playingIndex, startAt: pending.position, refreshAutoplay: false, freshResolution: true)
+                loadCurrent(playingIndex, startAt: pending.position, freshResolution: true)
                 return
             }
         }
@@ -88,7 +88,7 @@ extension PlaybackController {
         SourceResolverBridge.shared.refreshPlaybackSources()
         if let videoId = youtubeVideoID(for: entry) { PlayerBridge.shared.forgetPlaybackUrl(videoId: videoId) }
         engineLoadedId = nil
-        loadCurrent(playingIndex, startAt: max(0, at - 0.25), refreshAutoplay: false, freshResolution: true)
+        loadCurrent(playingIndex, startAt: max(0, at - 0.25), freshResolution: true)
         return true
     }
 }

@@ -138,13 +138,6 @@ object AppSettings {
         settings.putBoolean("spatial_audio", value)
     }
 
-    private val _autoplay = MutableStateFlow(settings.getBoolean("autoplay", true))
-    val autoplay: StateFlow<Boolean> = _autoplay.asStateFlow()
-    fun setAutoplay(value: Boolean) {
-        _autoplay.value = value
-        settings.putBoolean("autoplay", value)
-    }
-
     private val _skipSilence = MutableStateFlow(settings.getBoolean("skip_silence", false))
     val skipSilence: StateFlow<Boolean> = _skipSilence.asStateFlow()
     fun setSkipSilence(value: Boolean) {
@@ -1090,7 +1083,7 @@ object AppSettings {
 
     fun exportPrefsJson(): String {
         val keys = listOf(
-            "crossfade_seconds", "smart_fade_enabled", "spatial_audio", "autoplay",
+            "crossfade_seconds", "smart_fade_enabled", "spatial_audio",
             "skip_silence", "trim_edge_silence", "skip_non_music", "playback_speed", "audio_quality_wifi", "audio_quality_cellular",
             "download_quality", "wifi_only_downloads", "show_nerd_stats", "animated_canvas",
             "canvas_over_cellular", "prioritize_spotify_canvas", "theme_mode", "reduce_dynamic_blur", "reduce_animation",
@@ -1126,7 +1119,7 @@ object AppSettings {
                     settings.getInt(key, DEFAULT_UPGRADE_LENGTH_SLACK_SECONDS).toString()
                 "audio_cache_limit_bytes" -> settings.getLong(key, DEFAULT_CACHE_LIMIT_BYTES).toString()
                 "clarity_wet", "scrobble_delay_percent", "playback_speed" -> settings.getFloat(key, 0f).toString()
-                "smart_fade_enabled", "spatial_audio", "autoplay", "skip_silence", "trim_edge_silence", "skip_non_music",
+                "smart_fade_enabled", "spatial_audio", "skip_silence", "trim_edge_silence", "skip_non_music",
                 "wifi_only_downloads", "show_nerd_stats", "animated_canvas", "canvas_over_cellular",
                 "prioritize_spotify_canvas",
                 "reduce_dynamic_blur", "reduce_animation", "full_bleed_artwork", "synced_lyrics",
@@ -1163,7 +1156,6 @@ object AppSettings {
                 "crossfade_seconds" -> setCrossfadeSeconds(value.toIntOrNull() ?: 0)
                 "smart_fade_enabled" -> setSmartFadeEnabled(value.toBoolean())
                 "spatial_audio" -> setSpatialAudio(value.toBoolean())
-                "autoplay" -> setAutoplay(value.toBoolean())
                 "skip_silence" -> setSkipSilence(value.toBoolean())
                 "playback_speed" -> setPlaybackSpeed(value.toFloatOrNull() ?: 1f)
                 "audio_quality_wifi" -> setAudioQualityWifi(value)

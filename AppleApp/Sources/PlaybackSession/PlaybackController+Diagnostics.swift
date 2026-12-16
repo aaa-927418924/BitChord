@@ -429,7 +429,6 @@ extension PlaybackController {
     func verifyQueueBehavior() async {
         var checks: [String: Bool] = [:]
         volume = 0
-        autoplayEnabled = false
         setAutomixEnabled(false)
         repeatMode = .off
         let root = FileManager.default.temporaryDirectory
@@ -490,86 +489,8 @@ extension PlaybackController {
         checks["shuffle_hero_keeps_all_tracks"] = Set(queue.map(\.id)) == Set(list.map(\.id)) && playingIndex == 0
         for _ in 0..<100 { if isPlaying || lastError != nil { break }; try? await Task.sleep(for: .milliseconds(100)) }
         pausePlayback()
-        engineLoadedId = nil
-        current = .youtube(videoId: "test-seed01", title: "Seed", artist: "Seed artist")
-        queue = [current!]
-        playingIndex = 0
-        state = .paused
-        autoplayEnabled = true
-        autoplayRefresh.invalidate()
-        var replies: [(String, (String?, String?) -> Void)] = []
-        recommendationFetchOverride = { seed, reply in replies.append((seed, reply)) }
-        func songs(_ ids: [String]) -> String {
-            let rows = ids.map { ["videoId": $0, "title": $0, "artist": "Artist \($0)"] }
-            return String(data: try! JSONSerialization.data(withJSONObject: rows), encoding: .utf8)!
-        }
-        func settle() async { try? await Task.sleep(for: .milliseconds(100)) }
-        maybeAutoplay(lowWaterRefill: true)
-        checks["initial_seed_requested"] = replies.count == 1 && replies[0].0 == "test-seed01"
-        addToQueue(.youtube(videoId: "manual-song", title: "Manual", artist: "Manual artist"))
-        checks["queue_add_does_not_refresh_immediately"] = replies.count == 1
-        maybeAutoplay(force: true)
-        checks["queue_add_is_used_by_next_refresh"] = replies.count == 2
-        replies[0].1(songs(["stale-song"]), nil)
-        await settle()
-        checks["stale_queue_reply_ignored"] = !queue.contains { $0.id == "stale-song" }
-        replies[1].1(songs(["manual-song", "suggestion1", "suggestion1", "suggestion2"]), nil)
-        await settle()
-        checks["manual_before_deduplicated_tail"] = queue.map(\.id) == ["test-seed01", "manual-song", "suggestion1", "suggestion2"]
-        addToQueue(.youtube(videoId: "suggestion1", title: "Picked manually", artist: "Artist"))
-        checks["manual_pick_promotes_suggestion"] = queue.map(\.id) == ["test-seed01", "manual-song", "suggestion1", "suggestion2"] && !queue[2].fromAutoplay
-        let beforeRemoval = replies.count
-        if let removeIndex = queue.firstIndex(where: { $0.id == "suggestion2" }) {
-            removeFromQueue(at: removeIndex)
-        }
-        checks["queue_removal_does_not_refresh_immediately"] = replies.count == beforeRemoval && !queue.contains { $0.id == "suggestion2" }
-        let beforeRating = replies.count
-        refreshAfterRating(failure: "refused", sessionGeneration: PageSession.generation())
-        checks["failed_rating_keeps_tail"] = replies.count == beforeRating && queue.last?.id == "suggestion1"
-        refreshAfterRating(failure: nil, sessionGeneration: PageSession.generation())
-        checks["successful_rating_refreshes"] = replies.count == beforeRating + 1
-        replies.last!.1(songs(["fresh-tail1"]), nil)
-        await settle()
-        checks["rating_appends_without_replacing_tail"] = queue.map(\.id) == ["test-seed01", "manual-song", "suggestion1", "fresh-tail1"]
-        let outgoing = replies.last!
-
-        let threeUpcoming = (0..<3).map {
-            QueueEntry.youtube(videoId: "queued-\($0)", title: "Queued \($0)", artist: "Artist")
-        }
-        queue = [queue[0]] + threeUpcoming
-        playingIndex = 0
-        current = queue[0]
-        let beforeNaturalHandoff = replies.count
-        maybeAutoplay(lowWaterRefill: true)
-        checks["natural_handoff_does_not_refresh_with_three_upcoming"] = replies.count == beforeNaturalHandoff
-
-        playingIndex = 1; current = queue[1]; playGeneration &+= 1
-        maybeAutoplay(lowWaterRefill: true)
-        let refillReply = replies.last!
-        checks["low_water_refill_uses_current_seed"] = refillReply.0 == "queued-0" && replies.count == beforeNaturalHandoff + 1
-        refillReply.1(songs(["queued-1", "low-water-extra"]), nil)
-        await settle()
-        checks["low_water_refill_appends_and_deduplicates"] = queue.map(\.id) == ["test-seed01", "queued-0", "queued-1", "queued-2", "low-water-extra"]
-
-        playingIndex = 2; current = queue[2]; playGeneration &+= 1
-        maybeAutoplay(force: true)
-        let nextReply = replies.last!
-        checks["manual_next_uses_new_seed"] = nextReply.0 == "queued-1"
-        playingIndex = 1; current = queue[1]; playGeneration &+= 1
-        maybeAutoplay(force: true)
-        checks["manual_previous_uses_selected_seed"] = replies.last!.0 == "queued-0"
-        nextReply.1(songs(["stale-next1"]), nil); outgoing.1(songs(["stale-rate1"]), nil)
-        await settle()
-        checks["stale_selection_reply_ignored"] = !queue.contains { $0.id.hasPrefix("stale-") }
-        let pending = replies.last!
-        toggleAutoplay()
-        pending.1(songs(["disabled001"]), nil)
-        await settle()
-        checks["disabled_autoplay_rejects_reply"] = !queue.contains { $0.id == "disabled001" }
-        recommendationFetchOverride = nil
         // Exercise actual mixer handoffs: repeat stays in the output lane,
         // without tearing down/reloading the engine at the end of each lap.
-        autoplayEnabled = false
         repeatMode = .one
         setAutomixEnabled(false)
         play([entry], context: "Repeat validation", contextID: "repeat-validation")
@@ -654,7 +575,7 @@ extension PlaybackController {
             cancelSleep(); setAutomixEnabled(false)
             play([first, second])
             for _ in 0..<100 { if isPlaying { break }; try await Task.sleep(for: .milliseconds(100)) }
-            repeatMode = .one; autoplayEnabled = true
+            repeatMode = .one
             startSleepAfterTrack()
             if let source = loadedSourcePath {
                 try engine.setPlaybackRegions(source: source, regions: PlaybackRegions(audibleStartSeconds: 0, audibleEndSeconds: 2, excluded: []))

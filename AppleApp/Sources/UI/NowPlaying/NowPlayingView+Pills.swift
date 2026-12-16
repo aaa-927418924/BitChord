@@ -72,7 +72,7 @@ extension NowPlayingView {
     }
 
     /// Below-volume pill, pane-reactive on every layout that carries one:
-    /// the queue-modes pill (shuffle · repeat · AutoPlay · AutoMix) in the
+    /// the queue-modes pill (shuffle · repeat · AutoMix) in the
     /// queue pane, output/party everywhere else. One definition so the
     /// portrait deck, compact landscape and desktop columns cannot disagree
     /// about which pill a pane shows — the desktop column used to hardcode
@@ -108,7 +108,7 @@ extension NowPlayingView {
                     }
                     Spacer(minLength: 0)
                     // The queue pane swaps the output/party pill for the
-                    // queue-modes pill (shuffle · repeat · AutoPlay · AutoMix).
+                    // queue-modes pill (shuffle · repeat · AutoMix).
                     // This is the pill's only home, and it is per platform and
                     // pane alike: iPad used to be excluded here, which is why its
                     // queue pane showed output controls instead of these.
@@ -266,7 +266,7 @@ extension NowPlayingView {
 #endif
     }
 
-    /// The phone queue keeps its established shuffle/repeat/AutoPlay pill.
+    /// The phone queue keeps its shuffle/repeat/AutoMix pill.
     /// iPad and desktop show these modes with the queue itself instead.
     var queueModesPill: some View {
         HStack(spacing: 0) {
@@ -306,23 +306,7 @@ extension NowPlayingView {
 
             pillDivider
 
-            Button {
-                Haptics.play(controller.autoplayEnabled ? .toggleOff : .toggleOn)
-                controller.toggleAutoplay()
-            } label: {
-                Image(.bchInfinity)
-                    .resizable().scaledToFit()
-                    .frame(width: 22, height: 22)
-                    .foregroundStyle(.white.opacity(controller.autoplayEnabled ? 1 : 0.75))
-                    .frame(width: 52, height: 44)
-                    .background(.white.opacity(controller.autoplayEnabled ? 0.14 : 0))
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(controller.autoplayEnabled ? "AutoPlay on" : "AutoPlay off")
-
-            pillDivider
-
-            // AutoMix is the fourth and last slot, at the right end of the pill.
+            // AutoMix is the last slot, at the right end of the pill.
             Button {
                 Haptics.play(controller.automixEnabled ? .toggleOff : .toggleOn)
                 controller.toggleAutomix()

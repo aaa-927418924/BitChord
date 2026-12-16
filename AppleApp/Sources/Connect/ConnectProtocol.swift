@@ -154,7 +154,6 @@ struct ConnectControl {
     var volume: Float? = nil
     var repeatMode: String? = nil
     var shuffle: Bool? = nil
-    var autoplay: Bool? = nil
 }
 
 /// A parsed incoming message. JSONSerialization gives loosely typed values;
@@ -192,7 +191,6 @@ struct ConnectIncoming {
     var volume: Float? { ConnectJSON.float(raw["volume"]) }
     var repeatMode: String? { raw["repeat"] as? String }
     var shuffle: Bool? { ConnectJSON.bool(raw["shuffle"]) }
-    var autoplay: Bool? { ConnectJSON.bool(raw["autoplay"]) }
     var playing: Bool? { ConnectJSON.bool(raw["playing"]) }
     var index: Int? { ConnectJSON.int(raw["index"]) }
     var stop: Bool? { ConnectJSON.bool(raw["stop"]) }
@@ -221,8 +219,7 @@ struct ConnectIncoming {
             index: index,
             volume: volume,
             repeatMode: repeatMode,
-            shuffle: shuffle,
-            autoplay: autoplay
+            shuffle: shuffle
         )
     }
 }

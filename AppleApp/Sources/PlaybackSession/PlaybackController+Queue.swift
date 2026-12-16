@@ -88,10 +88,7 @@ extension PlaybackController {
         playbackContextID = contextID
         shuffleEnabled = useShuffle
         queueEditRevision &+= 1
-        autoplayRefresh.invalidate()
         restoredStart = nil
-        repeatAllStash = []
-        repeatAllStashSeed = nil
         playingIndex = materializedIndex
         contextWindowInstalling = false
         playbackContextRevision &+= 1
@@ -99,7 +96,6 @@ extension PlaybackController {
         if engineLoadedId == selected.id, current?.source == selected.source, state == .playing {
             current = queue[materializedIndex]
             persistSession()
-            maybeAutoplay(force: true)
             syncEngineQueueNext()
             scheduleSequencing()
             return
@@ -423,8 +419,6 @@ extension PlaybackController {
         repeatMode = Self.normalizedRepeat(snap.repeatMode)
         shuffleEnabled = snap.shuffleEnabled
         volume = snap.volume
-        repeatAllStash = []
-        repeatAllStashSeed = nil
         rememberRestoredStart(snap.position, of: current?.id)
         maintainContextWindow()
         dolbyRenderer?.stop()
@@ -471,11 +465,6 @@ extension PlaybackController {
             entry.fromAutoplay = false
             return entry
         }
-        // Each entry must not displace an autoplay entry another one just
-        // added; dedupe against the queue once for the batch.
-        for entry in prepared {
-            removeAutoplayDuplicate(of: entry)
-        }
         let at = min(playingIndex + 1, queue.count)
         queue.insert(contentsOf: prepared, at: at)
         queueEditRevision &+= 1
@@ -502,21 +491,16 @@ extension PlaybackController {
     }
 
     /// Media3 `moveMediaItem(from, to)`: the item at `from` lands at `to`.
-    /// Upcoming tracks only; a drag never crosses the manual/autoplay boundary.
+    /// Upcoming tracks only.
     func moveQueueItem(from: Int, to requested: Int) {
         guard queue.indices.contains(from), from != playingIndex else { return }
-        let section = autoplaySectionStart
-        let inMix = from >= section
-        let lo = inMix ? section : playingIndex + 1
-        let hi = inMix ? queue.count : section
-        guard from >= lo, from < hi || (inMix && from < queue.count) else { return }
-        let maxTo = inMix ? queue.count - 1 : max(lo, hi - 1)
-        var to = min(max(requested, lo), maxTo)
-        if !inMix { to = min(to, hi - 1) }
-        if to == from || to < lo { return }
+        let lo = playingIndex + 1
+        guard from >= lo, from < queue.count else { return }
+        let to = min(max(requested, lo), queue.count - 1)
+        guard to != from else { return }
         var copy = queue
         var item = copy.remove(at: from)
-        if !inMix { item.contextOrder = nil }
+        item.contextOrder = nil
         let insertAt = min(max(to, 0), copy.count)
         copy.insert(item, at: insertAt)
         queue = copy
@@ -525,24 +509,7 @@ extension PlaybackController {
         syncEngineQueueNext()
     }
 
-    /// Where AutoPlay's section begins — heading index and play-next insertion point.
-    var autoplaySectionStart: Int {
-        Self.autoplaySectionStart(fromAutoplay: queue.map(\.fromAutoplay), currentIndex: playingIndex)
-    }
-
-    /// First upcoming index that may be dragged in the manual section.
-    var firstMovableQueueIndex: Int {
-        min(playingIndex + 1, autoplaySectionStart)
-    }
-
-    static func autoplaySectionStart(fromAutoplay: [Bool], currentIndex: Int) -> Int {
-        let after = min(max(currentIndex + 1, 0), fromAutoplay.count)
-        if after >= fromAutoplay.count { return fromAutoplay.count }
-        return (after..<fromAutoplay.count).first { fromAutoplay[$0] } ?? fromAutoplay.count
-    }
-
-    /// Upstream `addToQueue`: the item joins the end of what the *listener*
-    /// queued, which outranks whatever AutoPlay lined up behind it.
+    /// Upstream `addToQueue`: the item joins the end of the queue.
     ///
     /// Adding to an idle player is also how playback *starts*. Upstream inserts
     /// into the player's own playlist, and ExoPlayer takes an item added to an
@@ -556,9 +523,7 @@ extension PlaybackController {
         var entry = entry
         entry.contextOrder = nil
         entry.fromAutoplay = false
-        removeAutoplayDuplicate(of: entry)
-        let at = min(autoplaySectionStart, queue.count)
-        queue.insert(entry, at: at)
+        queue.append(entry)
         queueEditRevision &+= 1
         persistSession()
         if wasEmpty, isIdle {
@@ -568,14 +533,6 @@ extension PlaybackController {
             return
         }
         syncEngineQueueNext()
-    }
-
-    private func removeAutoplayDuplicate(of entry: QueueEntry) {
-        let duplicateIndices = queue.indices.filter {
-            $0 > playingIndex && queue[$0].fromAutoplay && queue[$0].id == entry.id
-        }
-        guard !duplicateIndices.isEmpty else { return }
-        queue.remove(atOffsets: IndexSet(duplicateIndices))
     }
 
     /// Nothing loaded into the engine and nothing on its way there.

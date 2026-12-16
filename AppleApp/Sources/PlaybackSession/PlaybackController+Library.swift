@@ -37,35 +37,17 @@ extension PlaybackController {
     }
 
     func toggleLikeAndWait(videoId: String) async -> String? {
-        let generation = PageSession.generation()
-        let failure = await LibraryActions.toggleLike(videoId: videoId)
-        refreshAfterRating(failure: failure, sessionGeneration: generation)
-        return failure
+        return await LibraryActions.toggleLike(videoId: videoId)
     }
 
     func rateTrack(videoId: String, status: String) async -> String? {
         let generation = PageSession.generation()
         let previous = LibraryActions.cachedLike(videoId)
         let failure = await LibraryActions.rate(videoId: videoId, status: status)
-        if generation == PageSession.generation() {
-            if failure != nil { LikeStore.shared.set(videoId, previous) }
-            // The one rating that edits what is already queued: a disliked
-            // recommendation leaves the tail. Nothing else moves.
-            if failure == nil, status == "DISLIKE" {
-                let before = queue.count
-                queue = queue.enumerated().filter {
-                    $0.offset <= playingIndex || !$0.element.fromAutoplay || youtubeVideoID(for: $0.element) != videoId
-                }.map(\.element)
-                if queue.count != before { persistSession(); syncEngineQueueNext() }
-            }
-            refreshAfterRating(failure: failure, sessionGeneration: generation)
+        if generation == PageSession.generation(), failure != nil {
+            LikeStore.shared.set(videoId, previous)
         }
         return failure
-    }
-
-    func refreshAfterRating(failure: String?, sessionGeneration: Int64) {
-        guard failure == nil, sessionGeneration == PageSession.generation() else { return }
-        maybeAutoplay(force: true)
     }
 
     var isLiked: Bool {
@@ -113,12 +95,4 @@ extension PlaybackController {
         return entry.isLocal ? DownloadStore.shared.selectedYouTubeVideoId(for: entry.source) : nil
     }
 
-    var recommendationContext: AutoplayRefreshState.Context? {
-        guard autoplayEnabled, repeatMode != .all, let current,
-              let id = youtubeVideoID(for: current), state != .stopped else { return nil }
-        return .init(
-            source: "yt:\(id)", index: playingIndex, playbackGeneration: playGeneration,
-            queueEditRevision: queueEditRevision, sessionGeneration: PageSession.generation()
-        )
-    }
 }

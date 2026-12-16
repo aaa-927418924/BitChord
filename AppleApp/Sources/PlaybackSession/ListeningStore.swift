@@ -560,7 +560,7 @@ final class ListeningStore {
 
     /// Latest recorded play time for each track, in milliseconds since epoch.
     /// Replay's display summary intentionally keeps only its ten top songs;
-    /// Autoplay needs the full recency map so repeats outside that short list
+    /// Taste scoring needs the full recency map so repeats outside that short list
     /// still count as recently heard.
     func lastPlayedByTrack() -> [String: Double] {
         persist()

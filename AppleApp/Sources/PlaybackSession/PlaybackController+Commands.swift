@@ -10,7 +10,7 @@ import AVFoundation
 import AppKit
 #endif
 
-// Sleep timer, downloads, AutoMix and Autoplay toggles, and Last.fm.
+// Sleep timer, downloads, AutoMix toggles, and Last.fm.
 extension PlaybackController {
     func sleepRemaining(_ deadline: ContinuousClock.Instant) -> Double {
         let parts = ContinuousClock.now.duration(to: deadline).components
@@ -95,20 +95,6 @@ extension PlaybackController {
         queueEditRevision &+= 1
         persistSession()
         syncEngineQueueNext()
-    }
-
-    func toggleAutoplay() {
-        autoplayEnabled.toggle()
-        AppSettings.shared.setAutoplay(value: autoplayEnabled)
-        if !autoplayEnabled {
-            autoplayRefresh.invalidate()
-            // Upstream clears the stash when AutoPlay is switched off mid-loop
-            // so ending ALL later does not resurrect dropped suggestions.
-            repeatAllStash = []
-            repeatAllStashSeed = nil
-        } else if repeatMode != .all {
-            maybeAutoplay(force: true)
-        }
     }
 
     func toggleAutomix() {

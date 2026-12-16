@@ -88,7 +88,6 @@ extension PlaybackController {
         }
         let outgoingPosition = position
         let sameSong = current?.id == queue[playingIndex].id
-        autoplayRefresh.invalidate()
         current = queue[playingIndex]
         if let current { streamRecovery.select(current.id, resetAttempts: true) }
         historyVideoID = current.flatMap(youtubeVideoID)
@@ -124,7 +123,6 @@ extension PlaybackController {
         persistSession()
         syncEngineQueueNext()
         scheduleSequencing()
-        maybeAutoplay(lowWaterRefill: true)
     }
 
     func handleTrackEnded(_ reason: TrackEndReason, source: String) {
@@ -202,7 +200,7 @@ extension PlaybackController {
         dolbyRenderer?.stop()
         dolbyRenderer = nil
         engineLoadedId = nil
-        loadCurrent(index, refreshAutoplay: false, reuseCurrentSource: true)
+        loadCurrent(index, reuseCurrentSource: true)
     }
 
     /// Reuse the selected recording rather than resolving a new rendition at EOS.

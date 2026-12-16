@@ -77,14 +77,6 @@ extension SettingsView {
                 isOn: $swipeNext
             )
         }
-        rows.row("Don’t Repeat Songs in Current Session", "repeat", "suggestions", "autoplay", "session", "duplicate") {
-            SettingsToggleLine(
-                glyph: .dontRepeat,
-                title: "Don’t Repeat Songs in Current Session",
-                subtitle: "AutoPlay won’t suggest a song already played or suggested this session",
-                isOn: $dontRepeat
-            )
-        }
         rows.row("Hide Volume Bar", "volume", "bar", "slider", "player", "hide") {
             SettingsToggleLine(
                 glyph: .hideVolume,

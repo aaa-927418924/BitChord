@@ -62,9 +62,3 @@ final class CanvasAdapter: CanvasBridgeCanvasCallback {
     init(_ handler: @escaping (String?) -> Void) { self.handler = handler }
     func onResult(json: String?) { handler(json) }
 }
-
-final class AutoPlayAdapter: AutoPlayBridgeAutoPlayCallback {
-    private let handler: (String?, String?) -> Void
-    init(_ handler: @escaping (String?, String?) -> Void) { self.handler = handler }
-    func onResult(json: String?, message: String?) { handler(json, message) }
-}

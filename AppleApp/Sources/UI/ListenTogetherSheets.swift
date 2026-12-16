@@ -108,7 +108,7 @@ struct CreatePartySheet: View {
 
     private func create() async {
         do {
-            try await party.create(nickname: nickname, autoplay: true)
+            try await party.create(nickname: nickname, autoplay: false)
             // The party is already made by the time a size could have travelled with
             // the request, so it goes as a control rather than being pretended into
             // the create. A fresh party is one device, so the floor is never in the way.
