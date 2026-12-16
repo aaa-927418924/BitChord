@@ -1214,6 +1214,34 @@ extension Notification.Name {
     static let listeningStoreDidChange = Notification.Name("app.bitchord.listeningStoreDidChange")
 }
 
+/// Replay sharing payload, field for field with BitChord PC's `ReplaySync`.
+struct ReplaySyncWireCount: Codable, Equatable {
+    var ms: Double
+    var plays: Int
+}
+
+struct ReplaySyncWireDay: Codable, Equatable {
+    var hours: [Double]
+    var tracks: [String: ReplaySyncWireCount]
+}
+
+struct ReplaySyncWireMonth: Codable {
+    var month: String
+    var tracks: [String: ListeningStore.Track]
+    var days: [String: ReplaySyncWireDay]
+}
+
+struct ReplaySyncPayload: Codable {
+    var t: String = "replaySync"
+    var months: [ReplaySyncWireMonth]
+    var deleted: [String: Double]?
+
+    init(months: [ReplaySyncWireMonth], deleted: [String: Double]?) {
+        self.months = months
+        self.deleted = deleted
+    }
+}
+
 struct Ranked: Identifiable {
     var name: String
     var ms: Double

@@ -157,34 +157,6 @@ struct ConnectControl {
     var autoplay: Bool? = nil
 }
 
-/// Replay sharing payload, field for field with BitChord PC's `ReplaySync`.
-struct ReplaySyncWireCount: Codable, Equatable {
-    var ms: Double
-    var plays: Int
-}
-
-struct ReplaySyncWireDay: Codable, Equatable {
-    var hours: [Double]
-    var tracks: [String: ReplaySyncWireCount]
-}
-
-struct ReplaySyncWireMonth: Codable {
-    var month: String
-    var tracks: [String: ListeningStore.Track]
-    var days: [String: ReplaySyncWireDay]
-}
-
-struct ReplaySyncPayload: Codable {
-    var t: String = "replaySync"
-    var months: [ReplaySyncWireMonth]
-    var deleted: [String: Double]?
-
-    init(months: [ReplaySyncWireMonth], deleted: [String: Double]?) {
-        self.months = months
-        self.deleted = deleted
-    }
-}
-
 /// A parsed incoming message. JSONSerialization gives loosely typed values;
 /// these accessors normalise numbers, booleans and nested objects once.
 struct ConnectIncoming {
