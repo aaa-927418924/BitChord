@@ -814,7 +814,8 @@ final class ListeningStore {
                             plays: current.plays + count.plays
                         )
                     }
-                    existing.hours = (0..<24).map { existing.hours[$0] + remainderHours[$0] }
+                    let priorHours = existing.hours
+                    existing.hours = (0..<24).map { priorHours[$0] + remainderHours[$0] }
                     days[fallbackKey] = existing
                 } else {
                     days[fallbackKey] = ReplaySyncWireDay(hours: remainderHours, tracks: remainder)
