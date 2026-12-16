@@ -54,6 +54,10 @@ struct LibraryLandingView: View {
                 } else {
                     signedInShelves
                 }
+
+                if !hiddenPlaylists.hiddenList.isEmpty {
+                    hiddenPlaylistsSection
+                }
             }
             .padding(.horizontal, 24)
             .padding(.vertical, 16)
@@ -159,6 +163,32 @@ struct LibraryLandingView: View {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .strokeBorder(.separator.opacity(0.5), lineWidth: 0.5)
         )
+    }
+
+    private var hiddenPlaylistsSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Hidden Playlists")
+                .font(.title3.weight(.bold))
+            VStack(spacing: 0) {
+                ForEach(hiddenPlaylists.hiddenList) { entry in
+                    HStack(spacing: 12) {
+                        Image(systemName: "eye.slash")
+                            .foregroundStyle(.secondary)
+                            .frame(width: 24)
+                        Text(entry.title)
+                            .lineLimit(1)
+                        Spacer(minLength: 8)
+                        Button("Restore") {
+                            hiddenPlaylists.restore(entry.id)
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                    .padding(.vertical, 8)
+                }
+            }
+            .padding(.horizontal, 14)
+            .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
     }
 
     private var signedInShelves: some View {

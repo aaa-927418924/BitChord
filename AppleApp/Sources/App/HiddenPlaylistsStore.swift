@@ -1,6 +1,11 @@
 import Foundation
 import Observation
 
+struct HiddenPlaylistEntry: Identifiable, Equatable {
+    let id: String
+    let title: String
+}
+
 /// Playlists the listener chose to hide from the sidebar and Playlists grid.
 /// Keyed by the playlist id without YouTube's `VL` browse prefix, since the
 /// sidebar and the shelf cards can spell the same playlist either way.
@@ -19,6 +24,12 @@ final class HiddenPlaylistsStore {
         if let stored = UserDefaults.standard.dictionary(forKey: Self.defaultsKey) as? [String: String] {
             entries = stored
         }
+    }
+
+    var hiddenList: [HiddenPlaylistEntry] {
+        entries
+            .map { HiddenPlaylistEntry(id: $0.key, title: $0.value) }
+            .sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
     }
 
     static func normalize(_ id: String) -> String {

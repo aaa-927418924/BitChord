@@ -133,7 +133,7 @@ struct CustomBackgroundSettingsView: View {
             guard let item else { return }
             picking = true
             loadError = nil
-            Task {
+            Task { @MainActor in
                 defer {
                     picking = false
                     pickerItem = nil

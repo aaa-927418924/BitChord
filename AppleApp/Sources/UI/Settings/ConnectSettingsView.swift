@@ -39,7 +39,7 @@ struct ConnectSettingsView: View {
                 } header: {
                     Text("This Device")
                 } footer: {
-                    Text("The name computers show for this device. Press Return to save it; changing it closes the current connections so they find the new name.")
+                    Text("The name computers show for this device. Press Return to save it.")
                 }
 
                 if !connect.peers.isEmpty {

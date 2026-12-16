@@ -18,6 +18,7 @@ struct LibraryGridView: View {
     #endif
     @State private var searchQuery = ""
     @State private var sortOrder: SortOrder = .defaultOrder
+    @State private var hiddenPlaylists = HiddenPlaylistsStore.shared
 
     enum SortOrder: String, CaseIterable, Identifiable {
         case defaultOrder = "Default"
@@ -28,6 +29,12 @@ struct LibraryGridView: View {
 
     private var sortedAndFilteredItems: [ShelfCard] {
         var result = items
+        if isPlaylists {
+            result = result.filter { card in
+                guard let id = card.browseId, !id.isEmpty else { return true }
+                return !hiddenPlaylists.isHidden(id)
+            }
+        }
         if !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let q = searchQuery.lowercased()
             result = result.filter {

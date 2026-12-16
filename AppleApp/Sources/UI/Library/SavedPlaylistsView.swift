@@ -132,15 +132,8 @@ struct SavedPlaylistsView: View {
         }
     }
 
-    private struct HiddenPlaylistItem: Identifiable {
-        let id: String
-        let title: String
-    }
-
-    private var hiddenEntries: [HiddenPlaylistItem] {
-        hiddenPlaylists.entries
-            .map { HiddenPlaylistItem(id: $0.key, title: $0.value) }
-            .sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+    private var hiddenEntries: [HiddenPlaylistEntry] {
+        hiddenPlaylists.hiddenList
     }
 
     /// Playlists kept on this device — Spotify imports saved locally, file
