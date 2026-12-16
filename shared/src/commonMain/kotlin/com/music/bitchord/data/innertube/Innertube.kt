@@ -15,6 +15,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -799,8 +800,15 @@ object Innertube {
 
     suspend fun sendFeedback(token: String) {
         requireSession()
-        postMusic("feedback") {
+        val response = postMusic("feedback") {
             putJsonArray("feedbackTokens") { add(token) }
+        }
+        val results = response["feedbackResponses"] as? JsonArray
+        if (results != null) {
+            val processed = results.any { item ->
+                ((item as? JsonObject)?.get("isProcessed") as? JsonPrimitive)?.booleanOrNull == true
+            }
+            if (!processed) error("YouTube didn’t take the removal")
         }
     }
 

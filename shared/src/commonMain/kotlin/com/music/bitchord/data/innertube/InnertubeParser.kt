@@ -241,7 +241,8 @@ object InnertubeParser {
             val text = obj["text"] ?: return ""
             if (text is JsonPrimitive) return text.contentOrNull.orEmpty()
             if (text is JsonObject) {
-                (text["runs"] as? JsonArray)?.let { runs ->
+                val runs = text["runs"] as? JsonArray
+                if (runs != null) {
                     return runs.joinToString("") { run ->
                         ((run as? JsonObject)?.get("text") as? JsonPrimitive)?.contentOrNull.orEmpty()
                     }
