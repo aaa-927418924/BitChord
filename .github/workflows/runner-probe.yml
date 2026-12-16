@@ -22,3 +22,10 @@ jobs:
           uname -a
           ls -d /Applications/Xcode*.app 2>/dev/null || true
           xcodebuild -version || true
+  xcode27xl:
+    runs-on: xcode-27-xlarge
+    steps:
+      - run: |
+          uname -a
+          ls -d /Applications/Xcode*.app 2>/dev/null || true
+          xcodebuild -version || true
