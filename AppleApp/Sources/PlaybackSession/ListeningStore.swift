@@ -392,21 +392,27 @@ final class ListeningStore {
         let tracks = source
         var artists = sourceArtists
         var albums = sourceAlbums
-        if artists.isEmpty || albums.isEmpty {
+        let needArtists = artists.isEmpty
+        let needAlbums = albums.isEmpty
+        if needArtists || needAlbums {
             for t in tracks.values {
-                if artists.isEmpty {
+                if needArtists {
                     let lead = Self.primaryArtist(t.artist) ?? t.artist
                     let key = lead.lowercased()
                     var row = artists[key] ?? NameEntry(name: lead, sub: nil, art: t.art, id: t.artistId, ms: 0, plays: 0)
                     row.ms += t.ms
                     row.plays += t.plays
+                    if row.id == nil { row.id = t.artistId }
+                    if row.art == nil { row.art = t.art }
                     artists[key] = row
                 }
-                if albums.isEmpty, let album = t.album, !album.isEmpty {
+                if needAlbums, let album = t.album, !album.isEmpty {
                     let key = Self.albumKey(album, t.artist)
                     var row = albums[key] ?? NameEntry(name: album, sub: t.artist, art: t.art, id: t.albumId, ms: 0, plays: 0)
                     row.ms += t.ms
                     row.plays += t.plays
+                    if row.id == nil { row.id = t.albumId }
+                    if row.art == nil { row.art = t.art }
                     albums[key] = row
                 }
             }
