@@ -17,7 +17,7 @@ struct ConnectPairingRequest: Identifiable, Equatable {
     let code: String
 }
 
-private struct ConnectHello {
+struct ConnectHello {
     let id: String
     let name: String
     let platform: String
