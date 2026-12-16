@@ -1,0 +1,15 @@
+name: Swift Syntax Check
+
+on:
+  workflow_dispatch:
+
+jobs:
+  parse:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Parse Swift sources
+        run: |
+          swiftc --version
+          find AppleApp/Sources -name '*.swift' -print0 | xargs -0 swiftc -parse
+          echo "SWIFT PARSE OK"
