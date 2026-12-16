@@ -301,7 +301,7 @@ final class PlaybackController {
         case off, all, one
     }
 
-    static func normalizedRepeat(_ mode: RepeatMode) -> RepeatMode {
+    nonisolated static func normalizedRepeat(_ mode: RepeatMode) -> RepeatMode {
         mode == .one ? .one : .all
     }
 

@@ -143,12 +143,7 @@ struct RootView: View {
         )) {
             ReplayView()
         }
-        .sheet(item: Binding(
-            get: { connect.pairingRequest },
-            set: { request in
-                if request == nil { connect.declinePairing() }
-            }
-        )) { request in
+        .sheet(item: pairingRequestPresented) { request in
             ConnectPairingSheet(
                 request: request,
                 onAccept: { connect.acceptPairing() },
@@ -204,10 +199,7 @@ struct RootView: View {
         )) {
             Button("OK", role: .cancel) {}
         }
-        .alert("Rename Playlist", isPresented: Binding(
-            get: { appModel.playlistRename != nil },
-            set: { if !$0 { appModel.playlistRename = nil } }
-        )) {
+        .alert("Rename Playlist", isPresented: renamePlaylistPresented) {
             RenamePlaylistAlert()
         }
         #if os(iOS)
@@ -352,6 +344,23 @@ struct RootView: View {
     private var visibleSidebarPlaylists: [UserPlaylistDTO] {
         sidebarPlaylists.filter { !hiddenPlaylists.isHidden($0.playlistId) }
     }
+
+    private var pairingRequestPresented: Binding<ConnectPairingRequest?> {
+        Binding(
+            get: { connect.pairingRequest },
+            set: { request in
+                if request == nil { connect.declinePairing() }
+            }
+        )
+    }
+
+    private var renamePlaylistPresented: Binding<Bool> {
+        Binding(
+            get: { appModel.playlistRename != nil },
+            set: { if !$0 { appModel.playlistRename = nil } }
+        )
+    }
+
 
     private func loadSidebarPlaylists() async {
         guard auth.signedIn, sizeClass == .regular else {
