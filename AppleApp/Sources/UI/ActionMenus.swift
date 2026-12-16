@@ -449,6 +449,9 @@ struct BrowseActionButtons: View {
                     appModel.pinLimitAlert = true
                 }
             }
+            Button("Hide Playlist", systemImage: "eye.slash", role: .destructive) {
+                HiddenPlaylistsStore.shared.hide(browseId, title: card.title)
+            }
         }
         if auth.signedIn {
             if browseId.hasPrefix("VL") || browseId.hasPrefix("PL") {

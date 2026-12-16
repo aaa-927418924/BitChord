@@ -26,6 +26,20 @@ extension SettingsView {
                 }
             }
         }
+        rows.row("Connect to Computer", "connect", "pc", "computer", "spotify connect", "devices",
+                 "speaker", "play on", "remote", "pair", "android", "mac", "windows", "linux") {
+            PushLink {
+                ConnectSettingsView()
+            } label: {
+                SettingsLine(
+                    glyph: .wifi,
+                    title: "Connect to Computer",
+                    subtitle: "Play on this device and control it from BitChord for PC"
+                ) {
+                    EmptyView()
+                }
+            }
+        }
     }
 
     private var accountSubtitle: String {

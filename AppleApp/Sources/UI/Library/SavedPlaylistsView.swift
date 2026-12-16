@@ -119,9 +119,28 @@ struct SavedPlaylistsView: View {
     @State private var importMessage = ""
     @State private var local = LocalLibrary.shared
     @State private var m3uPlaylists: [LocalM3uPlaylist] = []
+    @State private var hiddenPlaylists = HiddenPlaylistsStore.shared
 
     private var items: [ShelfCard] {
         libraryShelf(titled: "playlists", in: shelves)?.items ?? []
+    }
+
+    private var visibleItems: [ShelfCard] {
+        items.filter { card in
+            guard let id = card.browseId, !id.isEmpty else { return true }
+            return !hiddenPlaylists.isHidden(id)
+        }
+    }
+
+    private struct HiddenPlaylistItem: Identifiable {
+        let id: String
+        let title: String
+    }
+
+    private var hiddenEntries: [HiddenPlaylistItem] {
+        hiddenPlaylists.entries
+            .map { HiddenPlaylistItem(id: $0.key, title: $0.value) }
+            .sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
     }
 
     /// Playlists kept on this device — Spotify imports saved locally, file
@@ -150,12 +169,15 @@ struct SavedPlaylistsView: View {
                                 NewPlaylistTile {
                                     appModel.playlistPicker = PlaylistPickerRequest(videoId: "", title: "")
                                 }
-                                ForEach(items) { card in
+                                ForEach(visibleItems) { card in
                                     ShelfCardView(card: card)
                                 }
                             }
                         } else {
                             signedOutPrompt
+                        }
+                        if !hiddenEntries.isEmpty {
+                            hiddenPlaylistsSection
                         }
                         if !devicePlaylists.isEmpty || !m3uPlaylists.isEmpty {
                             deviceSection
@@ -258,6 +280,32 @@ struct SavedPlaylistsView: View {
     /// What the signed-out page shows instead of the account grid: the same
     /// sign-in offer the library landing uses, over the device playlists that
     /// are here regardless.
+    private var hiddenPlaylistsSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Hidden Playlists")
+                .font(.title3.weight(.semibold))
+            VStack(spacing: 0) {
+                ForEach(hiddenEntries) { entry in
+                    HStack(spacing: 12) {
+                        Image(systemName: "eye.slash")
+                            .foregroundStyle(.secondary)
+                            .frame(width: 24)
+                        Text(entry.title)
+                            .lineLimit(1)
+                        Spacer(minLength: 8)
+                        Button("Restore") {
+                            hiddenPlaylists.restore(entry.id)
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                    .padding(.vertical, 8)
+                }
+            }
+            .padding(.horizontal, 14)
+            .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+    }
+
     private var signedOutPrompt: some View {
         VStack(spacing: 10) {
             Text("Sign in for your playlists")

@@ -1,0 +1,877 @@
+import Foundation
+import Network
+import Observation
+
+struct ConnectPeer: Identifiable, Equatable {
+    let id: String
+    var name: String
+    let platform: String
+    let form: String
+}
+
+struct ConnectPairingRequest: Identifiable, Equatable {
+    let id = UUID()
+    let name: String
+    let platform: String
+    let form: String
+    let code: String
+}
+
+private struct ConnectHello {
+    let id: String
+    let name: String
+    let platform: String
+    let form: String
+    let app: String
+    let nonce: Data
+}
+
+/// One BitChord Connect session with a computer: the listener side of
+/// `desktop/src/connect/link.ts`. The phone listens, the computer dials.
+@MainActor
+final class ConnectSession {
+    enum Phase {
+        case awaitingHello
+        case awaitingAuth
+        case pairing
+        case awaitingReady
+        case session
+    }
+
+    let key = UUID()
+    let connection: NWConnection
+    let networkQueue: DispatchQueue
+    weak var service: ConnectService?
+    var phase: Phase = .awaitingHello
+    var clientHello: ConnectHello?
+    var serverNonce: Data?
+    var channel: ConnectChannel?
+    var registered = false
+    var closed = false
+
+    init(connection: NWConnection, queue: DispatchQueue) {
+        self.connection = connection
+        self.networkQueue = queue
+    }
+
+    var peerId: String? { clientHello?.id }
+
+    var peerName: String {
+        guard let hello = clientHello else { return "Computer" }
+        return ConnectStore.find(hello.id)?.name ?? hello.name
+    }
+
+    func start(service: ConnectService) {
+        self.service = service
+        connection.stateUpdateHandler = { [weak self] state in
+            Task { @MainActor in
+                guard let self else { return }
+                switch state {
+                case .ready:
+                    self.receiveNext()
+                case .failed(let error):
+                    self.service?.connectionClosed(self, reason: error.localizedDescription)
+                case .cancelled:
+                    self.service?.connectionClosed(self, reason: "closed")
+                default:
+                    break
+                }
+            }
+        }
+        connection.start(queue: networkQueue)
+    }
+
+    private func receiveNext() {
+        connection.receiveMessage { [weak self] data, context, _, error in
+            guard let self else { return }
+            let metadata = context?.protocolMetadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata
+            let opcode = metadata?.opcode
+            let content = data ?? Data()
+            Task { @MainActor in
+                if let error {
+                    self.service?.connectionClosed(self, reason: error.localizedDescription)
+                    return
+                }
+                if opcode == .close {
+                    self.service?.connectionClosed(self, reason: "closed")
+                    return
+                }
+                if let opcode {
+                    self.service?.receive(opcode: opcode, data: content, from: self)
+                }
+                if !self.closed {
+                    self.receiveNext()
+                }
+            }
+        }
+    }
+
+    func sendText(_ wire: [String: Any]) {
+        guard !closed, let data = ConnectJSON.encode(wire) else { return }
+        send(data, opcode: .text)
+    }
+
+    func sendBinary(_ data: Data) {
+        guard !closed else { return }
+        send(data, opcode: .binary)
+    }
+
+    func sendSealed(_ wire: [String: Any]) {
+        guard let channel, let plain = ConnectJSON.encode(wire), let frame = channel.seal(plain) else { return }
+        sendBinary(frame)
+    }
+
+    private func send(_ data: Data, opcode: NWProtocolWebSocket.Opcode) {
+        let metadata = NWProtocolWebSocket.Metadata(opcode: opcode)
+        let context = NWConnection.ContentContext(identifier: "connect", metadata: [metadata])
+        connection.send(content: data, contentContext: context, isComplete: true, completion: .contentProcessed { _ in })
+    }
+
+    func close(_ reason: String = "bye") {
+        guard !closed else { return }
+        closed = true
+        let metadata = NWProtocolWebSocket.Metadata(opcode: .close)
+        metadata.closeCode = .protocolCode(.normalClosure)
+        let context = NWConnection.ContentContext(identifier: "connect-close", metadata: [metadata])
+        let connection = self.connection
+        connection.send(content: Data(reason.utf8), contentContext: context, isComplete: true, completion: .contentProcessed { _ in
+            connection.cancel()
+        })
+    }
+}
+
+@MainActor
+private final class PendingPairing {
+    let session: ConnectSession
+    let client: ConnectHello
+    let key: Data
+    let request: ConnectPairingRequest
+    var timeoutTask: Task<Void, Never>?
+
+    init(session: ConnectSession, client: ConnectHello, key: Data, request: ConnectPairingRequest) {
+        self.session = session
+        self.client = client
+        self.key = key
+        self.request = request
+    }
+}
+
+/// BitChord Connect on this device: advertises over Bonjour, accepts the
+/// desktop's WebSocket link, handles pairing and runs the session. While a
+/// computer is connected it publishes this device's playback and obeys the
+/// desktop's controls; a Load from the desktop hands playback over here.
+@MainActor
+@Observable
+final class ConnectService {
+    static let shared = ConnectService()
+
+    private(set) var enabled: Bool
+    private(set) var name: String
+    private(set) var pairedComputers: [PairedComputer]
+    private(set) var peers: [ConnectPeer] = []
+    private(set) var pairingRequest: ConnectPairingRequest?
+    private(set) var listeningPort: UInt16?
+    private(set) var unavailableReason: String?
+
+    @ObservationIgnored private weak var controller: PlaybackController?
+    @ObservationIgnored private weak var toast: ToastCenter?
+    @ObservationIgnored private var listening = false
+    @ObservationIgnored private var listener: NWListener?
+    @ObservationIgnored private var connections: [UUID: ConnectSession] = [:]
+    @ObservationIgnored private var sessions: [String: ConnectSession] = [:]
+    @ObservationIgnored private var pendingPairing: PendingPairing?
+    @ObservationIgnored private var publisher: Task<Void, Never>?
+    @ObservationIgnored private var lastQueueKey = ""
+    @ObservationIgnored private var lastAutoplay: Bool?
+    @ObservationIgnored private var windowStart = 0
+    @ObservationIgnored private var listenerAttempt = 0
+    @ObservationIgnored private let networkQueue = DispatchQueue(label: "app.bitchord.connect")
+
+    private init() {
+        enabled = ConnectStore.enabled
+        name = ConnectStore.defaultName
+        pairedComputers = ConnectStore.paired()
+    }
+
+    // MARK: - Lifecycle
+
+    func start(controller: PlaybackController, toast: ToastCenter) {
+        self.controller = controller
+        self.toast = toast
+        if enabled && !listening {
+            startListener()
+        }
+    }
+
+    func setEnabled(_ on: Bool) {
+        guard enabled != on else { return }
+        ConnectStore.enabled = on
+        enabled = on
+        if on {
+            startListener()
+        } else {
+            stopListener()
+        }
+    }
+
+    func rename(_ newName: String) {
+        ConnectStore.customName = newName
+        name = ConnectStore.defaultName
+        for session in sessions.values {
+            session.sendSealed(ConnectJSON.device(name: name))
+        }
+        if listening, let listener {
+            listener.service = makeService()
+        }
+    }
+
+    func forget(_ id: String) {
+        ConnectStore.forget(id)
+        pairedComputers = ConnectStore.paired()
+        sessions[id]?.close("forgotten")
+    }
+
+    // MARK: - Pairing
+
+    func acceptPairing() {
+        guard let pending = pendingPairing else {
+            pairingRequest = nil
+            return
+        }
+        pending.timeoutTask?.cancel()
+        pendingPairing = nil
+        pairingRequest = nil
+        let client = pending.client
+        ConnectStore.remember(PairedComputer(
+            id: client.id,
+            name: client.name,
+            platform: client.platform,
+            form: client.form,
+            key: pending.key.base64EncodedString(),
+            pairedAt: Date().timeIntervalSince1970 * 1000
+        ))
+        pairedComputers = ConnectStore.paired()
+        guard let serverNonce = pending.session.serverNonce else {
+            pending.session.close("protocol")
+            return
+        }
+        let keys = ConnectCrypto.sessionKeys(pairingKey: pending.key, clientNonce: client.nonce, serverNonce: serverNonce)
+        pending.session.channel = ConnectChannel(sendKey: keys.s2c, receiveKey: keys.c2s)
+        pending.session.phase = .awaitingReady
+        pending.session.sendSealed(ConnectJSON.ready(name: name))
+    }
+
+    func declinePairing() {
+        guard let pending = pendingPairing else {
+            pairingRequest = nil
+            return
+        }
+        pending.timeoutTask?.cancel()
+        pendingPairing = nil
+        pairingRequest = nil
+        pending.session.sendText(ConnectJSON.error(code: "declined"))
+        pending.session.close("declined")
+    }
+
+    private func timeoutPairing(_ id: UUID) {
+        guard let pending = pendingPairing, pending.request.id == id else { return }
+        pendingPairing = nil
+        pairingRequest = nil
+        pending.session.sendText(ConnectJSON.error(code: "declined"))
+        pending.session.close("timeout")
+    }
+
+    // MARK: - Bonjour + WebSocket listener
+
+    private func startListener() {
+        guard !listening else { return }
+        unavailableReason = nil
+        let parameters = NWParameters(tls: nil)
+        parameters.allowLocalEndpointReuse = true
+        parameters.includePeerToPeer = true
+        let websocket = NWProtocolWebSocket.Options()
+        websocket.autoReplyPing = true
+        websocket.maximumMessageSize = 2 * 1024 * 1024
+        websocket.setClientRequestHandler(networkQueue) { _, _ in
+            NWProtocolWebSocket.Response(status: .accept, subprotocol: nil, additionalHeaders: nil)
+        }
+        parameters.defaultProtocolStack.applicationProtocols.insert(websocket, at: 0)
+        do {
+            let listener: NWListener
+            if listenerAttempt == 0, let port = NWEndpoint.Port(rawValue: ConnectProtocol.defaultPort) {
+                listener = try NWListener(using: parameters, on: port)
+            } else {
+                listener = try NWListener(using: parameters, on: .any)
+            }
+            listener.service = makeService()
+            listener.stateUpdateHandler = { [weak self] state in
+                Task { @MainActor in self?.listenerStateChanged(state) }
+            }
+            listener.newConnectionHandler = { [weak self] connection in
+                Task { @MainActor in self?.accept(connection) }
+            }
+            self.listener = listener
+            listening = true
+            listener.start(queue: networkQueue)
+        } catch {
+            listening = false
+            unavailableReason = error.localizedDescription
+        }
+    }
+
+    private func listenerStateChanged(_ state: NWListener.State) {
+        switch state {
+        case .ready:
+            listening = true
+            listeningPort = listener?.port?.rawValue
+            unavailableReason = nil
+            listenerAttempt = 0
+        case .failed(let error):
+            listener?.cancel()
+            listener = nil
+            listening = false
+            if listenerAttempt == 0 {
+                listenerAttempt = 1
+                startListener()
+            } else {
+                listenerAttempt = 0
+                unavailableReason = error.localizedDescription
+            }
+        default:
+            break
+        }
+    }
+
+    private func stopListener() {
+        listening = false
+        listeningPort = nil
+        listener?.stateUpdateHandler = nil
+        listener?.newConnectionHandler = nil
+        listener?.cancel()
+        listener = nil
+        listenerAttempt = 0
+        pendingPairing?.timeoutTask?.cancel()
+        pendingPairing = nil
+        pairingRequest = nil
+        stopPublisher()
+        let open = Array(connections.values)
+        connections.removeAll()
+        sessions.removeAll()
+        peers.removeAll()
+        for session in open {
+            session.close("off")
+        }
+    }
+
+    private func makeService() -> NWListener.Service {
+        var txt = Data()
+        let entries = [
+            "id=\(ConnectStore.deviceId)",
+            "v=\(ConnectProtocol.version)",
+            "platform=\(ConnectStore.platform)",
+        ]
+        for entry in entries {
+            let bytes = Array(entry.utf8.prefix(255))
+            txt.append(UInt8(bytes.count))
+            txt.append(contentsOf: bytes)
+        }
+        return NWListener.Service(name: name, type: ConnectProtocol.serviceType, domain: nil, txtRecord: txt)
+    }
+
+    private func accept(_ connection: NWConnection) {
+        let session = ConnectSession(connection: connection, queue: networkQueue)
+        connections[session.key] = session
+        session.start(service: self)
+    }
+
+    // MARK: - Incoming frames
+
+    func receive(opcode: NWProtocolWebSocket.Opcode, data: Data, from session: ConnectSession) {
+        switch opcode {
+        case .text:
+            handleText(data, from: session)
+        case .binary:
+            handleBinary(data, from: session)
+        default:
+            break
+        }
+    }
+
+    private func handleText(_ data: Data, from session: ConnectSession) {
+        guard let message = ConnectIncoming(data: data) else {
+            session.close("protocol")
+            return
+        }
+        switch message.type {
+        case "hello":
+            handleHello(message, from: session)
+        case "pair":
+            handlePairOffer(message, from: session)
+        case "error", "ready":
+            break
+        default:
+            break
+        }
+    }
+
+    private func handleHello(_ message: ConnectIncoming, from session: ConnectSession) {
+        guard session.phase == .awaitingHello else { return }
+        guard message.version == ConnectProtocol.version else {
+            session.sendText(ConnectJSON.error(code: "version", message: "BitChord \(ConnectStore.appVersion) speaks Connect v\(ConnectProtocol.version)"))
+            session.close("version")
+            return
+        }
+        guard let id = message.id, !id.isEmpty,
+              let nonceString = message.nonce,
+              let nonce = Data(base64Encoded: nonceString),
+              nonce.count == ConnectCrypto.nonceBytes else {
+            session.close("hello")
+            return
+        }
+        let hello = ConnectHello(
+            id: id,
+            name: message.name ?? "Computer",
+            platform: message.platform ?? "desktop",
+            form: message.form ?? "desktop",
+            app: message.app ?? "",
+            nonce: nonce
+        )
+        let serverNonce = ConnectCrypto.nonce()
+        session.clientHello = hello
+        session.serverNonce = serverNonce
+        session.phase = .awaitingAuth
+        let known = ConnectStore.key(for: id) != nil
+        session.sendText(ConnectJSON.hello(
+            id: ConnectStore.deviceId,
+            name: name,
+            platform: ConnectStore.platform,
+            form: ConnectStore.form,
+            app: ConnectStore.appVersion,
+            nonce: serverNonce,
+            known: known
+        ))
+    }
+
+    private func handlePairOffer(_ message: ConnectIncoming, from session: ConnectSession) {
+        guard session.phase == .awaitingAuth,
+              let client = session.clientHello,
+              let serverNonce = session.serverNonce else {
+            session.close("pair")
+            return
+        }
+        guard pendingPairing == nil, pairingRequest == nil else {
+            session.sendText(ConnectJSON.error(code: "busy"))
+            session.close("busy")
+            return
+        }
+        guard let pubString = message.pub, let clientPub = Data(base64Encoded: pubString) else {
+            session.close("key")
+            return
+        }
+        do {
+            _ = try ConnectCrypto.decodePublic(clientPub)
+            let own = ConnectCrypto.generateKeyPair()
+            let ownPub = ConnectCrypto.encodePublic(own)
+            session.sendText(ConnectJSON.pairOffer(pub: ownPub))
+            let shared = try ConnectCrypto.agree(own, peerPub: clientPub)
+            let transcript = ConnectCrypto.transcript(
+                clientId: client.id,
+                serverId: ConnectStore.deviceId,
+                clientNonce: client.nonce,
+                serverNonce: serverNonce,
+                clientPub: clientPub,
+                serverPub: ownPub
+            )
+            let code = ConnectCrypto.pairingCode(shared: shared, transcript: transcript)
+            let key = ConnectCrypto.pairingKey(shared: shared, transcript: transcript)
+            let request = ConnectPairingRequest(name: client.name, platform: client.platform, form: client.form, code: code)
+            let pending = PendingPairing(session: session, client: client, key: key, request: request)
+            session.phase = .pairing
+            pendingPairing = pending
+            pairingRequest = request
+            pending.timeoutTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(90))
+                guard !Task.isCancelled else { return }
+                self?.timeoutPairing(request.id)
+            }
+        } catch {
+            session.close("key")
+        }
+    }
+
+    private func handleBinary(_ data: Data, from session: ConnectSession) {
+        switch session.phase {
+        case .awaitingAuth:
+            guard let client = session.clientHello, let serverNonce = session.serverNonce else {
+                session.close("protocol")
+                return
+            }
+            guard let key = ConnectStore.key(for: client.id) else {
+                session.sendText(ConnectJSON.error(code: "unpaired"))
+                session.close("unpaired")
+                return
+            }
+            let keys = ConnectCrypto.sessionKeys(pairingKey: key, clientNonce: client.nonce, serverNonce: serverNonce)
+            let channel = ConnectChannel(sendKey: keys.s2c, receiveKey: keys.c2s)
+            guard let plain = channel.open(data), let message = ConnectIncoming(data: plain), message.type == "ready" else {
+                session.sendText(ConnectJSON.error(code: "unpaired"))
+                session.close("unpaired")
+                return
+            }
+            session.channel = channel
+            session.phase = .awaitingReady
+            session.sendSealed(ConnectJSON.ready(name: name))
+            register(session)
+        case .awaitingReady:
+            guard let channel = session.channel,
+                  let plain = channel.open(data),
+                  let message = ConnectIncoming(data: plain),
+                  message.type == "ready" else {
+                session.close("unpaired")
+                return
+            }
+            register(session)
+        case .session:
+            guard let channel = session.channel, let plain = channel.open(data), let message = ConnectIncoming(data: plain) else {
+                return
+            }
+            dispatch(message, from: session)
+        default:
+            break
+        }
+    }
+
+    private func register(_ session: ConnectSession) {
+        guard let client = session.clientHello else { return }
+        session.registered = true
+        session.phase = .session
+        if let existing = sessions[client.id], existing !== session {
+            existing.close("replaced")
+        }
+        sessions[client.id] = session
+        let displayName = ConnectStore.find(client.id)?.name ?? client.name
+        peers.removeAll { $0.id == client.id }
+        peers.append(ConnectPeer(id: client.id, name: displayName, platform: client.platform, form: client.form))
+        startPublisherIfNeeded()
+        publish(force: true)
+    }
+
+    func connectionClosed(_ session: ConnectSession, reason: String) {
+        _ = reason
+        connections.removeValue(forKey: session.key)
+        session.closed = true
+        if let pending = pendingPairing, pending.session === session {
+            pending.timeoutTask?.cancel()
+            pendingPairing = nil
+            pairingRequest = nil
+        }
+        if let id = session.peerId, sessions[id] === session {
+            sessions.removeValue(forKey: id)
+            peers.removeAll { $0.id == id }
+            if sessions.isEmpty {
+                stopPublisher()
+            }
+        }
+    }
+
+    // MARK: - Session messages
+
+    private func dispatch(_ message: ConnectIncoming, from session: ConnectSession) {
+        switch message.type {
+        case "control":
+            if let control = message.control {
+                handleControl(control, from: session)
+            }
+        case "load":
+            if let load = message.load {
+                handleLoad(load, from: session)
+            }
+        case "release":
+            if let controller, controller.isPlaying || controller.isBuffering {
+                controller.togglePlayPause()
+            }
+            publishSoon()
+        case "device":
+            if let id = session.peerId, let newName = message.name, !newName.isEmpty {
+                ConnectStore.rename(id, name: newName)
+                pairedComputers = ConnectStore.paired()
+                if let index = peers.firstIndex(where: { $0.id == id }) {
+                    peers[index].name = newName
+                }
+            }
+        case "ping":
+            if let at = message.at {
+                session.sendSealed(ConnectJSON.pong(at: at))
+            }
+        case "error":
+            if message.code == "unplayable" {
+                toast?.show("That track can’t play on this device.", kind: .failure)
+            }
+        default:
+            break
+        }
+    }
+
+    private func handleControl(_ control: ConnectControl, from session: ConnectSession) {
+        guard let controller else { return }
+        switch control.action {
+        case "play":
+            if !controller.isPlaying && !controller.isBuffering {
+                controller.togglePlayPause()
+            }
+        case "pause", "stop":
+            if controller.isPlaying || controller.isBuffering {
+                controller.togglePlayPause()
+            }
+        case "seek":
+            if let ms = control.positionMs {
+                controller.seek(to: Double(max(0, ms)) / 1000)
+            }
+        case "next":
+            controller.next()
+        case "previous":
+            controller.previous()
+        case "jump":
+            var at: Int?
+            if let index = control.index {
+                let candidate = windowStart + index
+                if controller.queue.indices.contains(candidate),
+                   trackId(controller.queue[candidate]) == control.id {
+                    at = candidate
+                }
+            }
+            if at == nil, let id = control.id {
+                at = controller.queue.firstIndex { trackId($0) == id }
+            }
+            if let at {
+                controller.playQueueItem(at: at)
+            }
+        case "volume":
+            if let volume = control.volume {
+                controller.volume = Double(min(1, max(0, volume)))
+            }
+        case "repeat":
+            if let raw = control.repeatMode {
+                let mode: PlaybackController.RepeatMode = raw == "all" ? .all : raw == "one" ? .one : .off
+                if controller.repeatMode != mode {
+                    controller.repeatMode = mode
+                }
+            }
+        case "shuffle":
+            if let on = control.shuffle, controller.shuffleEnabled != on {
+                controller.shuffleEnabled = on
+                controller.applyListOrder()
+            }
+        case "autoplay":
+            if let on = control.autoplay, controller.autoplayEnabled != on {
+                controller.toggleAutoplay()
+                lastAutoplay = controller.autoplayEnabled
+            }
+        default:
+            break
+        }
+        _ = session
+        publishSoon()
+    }
+
+    private func handleLoad(_ load: ConnectLoad, from session: ConnectSession) {
+        guard let controller else { return }
+        let playable = load.tracks.filter { ConnectProtocol.isPortable($0.id) }
+        guard !playable.isEmpty else {
+            session.sendSealed(ConnectJSON.error(code: "unplayable"))
+            return
+        }
+        var targetIndex = 0
+        if load.index >= 0, load.index < load.tracks.count {
+            let wanted = load.tracks[load.index]
+            targetIndex = playable.firstIndex(where: { $0.id == wanted.id }) ?? 0
+        }
+        let entries = playable.map { entry(for: $0) }
+        if let rawRepeat = load.repeatMode {
+            controller.repeatMode = rawRepeat == "all" ? .all : rawRepeat == "one" ? .one : .off
+        }
+        if let shuffle = load.shuffle, controller.shuffleEnabled != shuffle {
+            controller.shuffleEnabled = shuffle
+            controller.applyListOrder()
+        }
+        let target = entries[targetIndex]
+        let positionSec = Double(max(0, load.positionMs)) / 1000
+        let shouldPlay = load.playing
+        controller.play(entries, at: targetIndex, context: "From \(session.peerName)", contextID: "connect:\(session.peerId ?? "pc")")
+        if !shouldPlay, controller.isPlaying || controller.isBuffering {
+            controller.togglePlayPause()
+        }
+        Task { @MainActor [weak controller] in
+            guard let controller else { return }
+            if positionSec > 0 {
+                let deadline = Date().addingTimeInterval(15)
+                while Date() < deadline {
+                    guard controller.current?.id == target.id else { return }
+                    if controller.duration > 1 {
+                        controller.seek(to: positionSec)
+                        break
+                    }
+                    try? await Task.sleep(for: .milliseconds(200))
+                }
+            }
+            if !shouldPlay, controller.current?.id == target.id, controller.isPlaying {
+                controller.togglePlayPause()
+            }
+        }
+        toast?.show("Playing here, from \(session.peerName)", kind: .info)
+        publishSoon()
+    }
+
+    private func entry(for track: ConnectTrack) -> QueueEntry {
+        var entry = QueueEntry.youtube(
+            videoId: track.id,
+            title: track.title,
+            artist: track.artist,
+            thumbnailUrl: track.thumbnail,
+            durationText: track.durationMs.map { QueueEntry.formatDuration(Double($0) / 1000) },
+            albumName: track.album,
+            artistId: track.artistId,
+            albumId: track.albumId
+        )
+        entry.isExplicit = track.explicit
+        entry.isVideo = track.video
+        return entry
+    }
+
+    // MARK: - Publishing this device's playback
+
+    private func startPublisherIfNeeded() {
+        guard publisher == nil else { return }
+        lastQueueKey = ""
+        lastAutoplay = controller?.autoplayEnabled
+        publisher = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                self?.publish(force: false)
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+        }
+    }
+
+    private func stopPublisher() {
+        publisher?.cancel()
+        publisher = nil
+        lastQueueKey = ""
+        lastAutoplay = nil
+        windowStart = 0
+    }
+
+    private func publishSoon() {
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(80))
+            self?.publish(force: true)
+        }
+    }
+
+    private func publish(force: Bool) {
+        guard !sessions.isEmpty, let controller else { return }
+        let state = snapshotState(controller)
+        let stateWire = state.wire()
+        for session in sessions.values {
+            session.sendSealed(stateWire)
+        }
+
+        if let lastAutoplay, lastAutoplay != controller.autoplayEnabled {
+            self.lastAutoplay = controller.autoplayEnabled
+            let wire: [String: Any] = ["t": "control", "action": "autoplay", "autoplay": controller.autoplayEnabled]
+            for session in sessions.values { session.sendSealed(wire) }
+        } else if lastAutoplay == nil {
+            lastAutoplay = controller.autoplayEnabled
+        }
+
+        let queue = snapshotQueue(controller)
+        let key = queue.tracks.map { $0.id }.joined(separator: ",") + "@\(queue.index)"
+        if force || key != lastQueueKey {
+            lastQueueKey = key
+            let queueWire = queue.wire()
+            for session in sessions.values {
+                session.sendSealed(queueWire)
+            }
+        }
+    }
+
+    private func snapshotState(_ controller: PlaybackController) -> ConnectState {
+        let current = controller.current
+        let playing = controller.state == .playing || controller.state == .buffering
+        let buffering = controller.state == .buffering
+        let ended = controller.state == .stopped && current != nil
+        let durationMs: Int = {
+            if controller.duration > 0 { return Int((controller.duration * 1000).rounded()) }
+            guard let current, let seconds = QueueEntry.seconds(fromDurationText: current.durationText) else { return 0 }
+            return Int((seconds * 1000).rounded())
+        }()
+        return ConnectState(
+            active: current != nil,
+            playing: playing,
+            buffering: buffering,
+            ended: ended,
+            track: current.map { track(for: $0, controller: controller) },
+            positionMs: Int((max(0, controller.position) * 1000).rounded()),
+            durationMs: max(0, durationMs),
+            volume: Float(min(1, max(0, controller.volume))),
+            repeatMode: repeatString(controller.repeatMode),
+            shuffle: controller.shuffleEnabled,
+            rate: Float(controller.effectivePlaybackRate)
+        )
+    }
+
+    private func snapshotQueue(_ controller: PlaybackController) -> ConnectQueue {
+        let queue = controller.queue
+        let index = controller.playingIndex
+        guard !queue.isEmpty, index >= 0, index < queue.count else {
+            windowStart = 0
+            return ConnectQueue(tracks: [], index: 0)
+        }
+        let start = max(0, index - ConnectProtocol.queueBehind)
+        let end = min(queue.count, index + ConnectProtocol.queueAhead + 1)
+        windowStart = start
+        var tracks: [ConnectTrack] = []
+        tracks.reserveCapacity(end - start)
+        for position in start..<end {
+            let entry = queue[position]
+            tracks.append(track(for: entry, controller: position == index ? controller : nil))
+        }
+        return ConnectQueue(tracks: tracks, index: index - start)
+    }
+
+    private func track(for entry: QueueEntry, controller: PlaybackController? = nil) -> ConnectTrack {
+        let id = trackId(entry)
+        let durationMs: Int?
+        if let controller, controller.duration > 0 {
+            durationMs = Int((controller.duration * 1000).rounded())
+        } else if let seconds = QueueEntry.seconds(fromDurationText: entry.durationText) {
+            durationMs = Int((seconds * 1000).rounded())
+        } else {
+            durationMs = nil
+        }
+        return ConnectTrack(
+            id: id,
+            title: entry.title,
+            artist: entry.artist,
+            artistId: entry.artistId,
+            album: entry.albumName,
+            albumId: entry.albumId,
+            durationMs: durationMs,
+            thumbnail: entry.thumbnailUrl,
+            explicit: entry.isExplicit ?? false,
+            video: entry.isVideo
+        )
+    }
+
+    private func trackId(_ entry: QueueEntry) -> String {
+        if let videoId = entry.videoId, !videoId.isEmpty { return videoId }
+        return entry.id
+    }
+
+    private func repeatString(_ mode: PlaybackController.RepeatMode) -> String {
+        switch mode {
+        case .all: return "all"
+        case .one: return "one"
+        case .off: return "off"
+        }
+    }
+}

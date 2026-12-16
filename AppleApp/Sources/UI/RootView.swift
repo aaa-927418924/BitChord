@@ -18,6 +18,8 @@ struct RootView: View {
     @Environment(ToastCenter.self) private var toast
     @State private var updateChecker = UpdateChecker.shared
     @State private var whatsNew = WhatsNewCenter.shared
+    @State private var connect = ConnectService.shared
+    @State private var hiddenPlaylists = HiddenPlaylistsStore.shared
     #if os(macOS)
     /// Which side panel is open beside the library, if any (M4).
     @State private var macInspector: MacInspectorKind?
@@ -70,8 +72,14 @@ struct RootView: View {
     @State private var updateDetails: AppReleaseUpdate?
 
     var body: some View {
-        shell
+        ZStack {
+            AppBackgroundView()
+            shell
+        }
         .environment(\.rowSelection, rowSelection)
+        .task {
+            connect.start(controller: controller, toast: toast)
+        }
         .task {
             // First run only. Someone upgrading — signed in, or with a queue
             // to come back to — has already onboarded themselves.
@@ -134,6 +142,18 @@ struct RootView: View {
             set: { appModel.replayPresented = $0 }
         )) {
             ReplayView()
+        }
+        .sheet(item: Binding(
+            get: { connect.pairingRequest },
+            set: { request in
+                if request == nil { connect.declinePairing() }
+            }
+        )) { request in
+            ConnectPairingSheet(
+                request: request,
+                onAccept: { connect.acceptPairing() },
+                onDecline: { connect.declinePairing() }
+            )
         }
         // Listen Together, presented over whatever the listener was doing. A party
         // invite is a request to look at a party, and the screen that answers it has
@@ -327,6 +347,10 @@ struct RootView: View {
                 }
             }
         }
+    }
+
+    private var visibleSidebarPlaylists: [UserPlaylistDTO] {
+        sidebarPlaylists.filter { !hiddenPlaylists.isHidden($0.playlistId) }
     }
 
     private func loadSidebarPlaylists() async {
@@ -528,9 +552,9 @@ struct RootView: View {
             }
             // Music's own section. It is the reason this sidebar is a split view:
             // the adaptable TabView could not draw it.
-            if !macPlaylists.isEmpty {
+            if !visibleMacPlaylists.isEmpty {
                 Section("Playlists") {
-                    ForEach(macPlaylists) { playlist in
+                    ForEach(visibleMacPlaylists) { playlist in
                         // Each playlist by its own artwork, as the iPad's
                         // sidebar shows them, rather than one shared glyph.
                         Label {
@@ -541,6 +565,11 @@ struct RootView: View {
                                 .clipShape(.rect(cornerRadius: 4, style: .continuous))
                         }
                         .tag(MacSide.playlist(id: playlist.browseId, title: playlist.title))
+                        .contextMenu {
+                            Button("Hide Playlist", systemImage: "eye.slash", role: .destructive) {
+                                hiddenPlaylists.hide(playlist.playlistId, title: playlist.title)
+                            }
+                        }
                     }
                 }
             }
@@ -611,6 +640,10 @@ struct RootView: View {
         )
     }
 
+    private var visibleMacPlaylists: [UserPlaylistDTO] {
+        macPlaylists.filter { !hiddenPlaylists.isHidden($0.playlistId) }
+    }
+
     private func loadMacPlaylists() async {
         guard auth.signedIn else {
             macPlaylists = []
@@ -669,7 +702,7 @@ struct RootView: View {
                 // Mac's sidebar has them. Sidebar rows only: each opens inside
                 // Library > Playlists.
                 TabSection("Playlists") {
-                    ForEach(sidebarPlaylists) { playlist in
+                    ForEach(visibleSidebarPlaylists) { playlist in
                         Tab(value: RootPage.playlist(playlist.playlistId)) {
                             // Passed through: choosing the row opens the
                             // playlist in Library > Playlists (`tabBinding`).
@@ -710,7 +743,8 @@ struct RootView: View {
         .tabViewCustomization($tabCustomization)
         .onAppear {
             SidebarSelectionGuard.shared.onPlaylist = { index in
-                if sidebarPlaylists.indices.contains(index) { openSidebarPlaylist(sidebarPlaylists[index].playlistId) }
+                let visible = visibleSidebarPlaylists
+                if visible.indices.contains(index) { openSidebarPlaylist(visible[index].playlistId) }
             }
         }
         .tabViewSidebarBottomBar { IPadSidebarFooter() }

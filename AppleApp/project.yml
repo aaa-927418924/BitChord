@@ -131,6 +131,10 @@ targets:
         NSMotionUsageDescription: BitChord uses headphone motion to keep its spatial effect anchored when you turn your head.
         NSPhotoLibraryAddUsageDescription: BitChord saves the lyric share cards you choose to add to Photos.
         NSSpeechRecognitionUsageDescription: BitChord uses on-device speech recognition to align fetched lyrics with the playing audio. Audio is not sent to a server for alignment.
+        NSLocalNetworkUsageDescription: BitChord finds computers running BitChord on your Wi-Fi network to share playback and remote controls.
+        NSBonjourServices:
+          - _bitchord._tcp
+        NSPhotoLibraryUsageDescription: BitChord lets you choose a custom background picture from your photo library.
     entitlements:
       path: BitChord.entitlements
       properties:
@@ -141,6 +145,7 @@ targets:
         # it; flip back to true for distribution builds.
         com.apple.security.app-sandbox: false
         com.apple.security.network.client: true
+        com.apple.security.network.server: true
         com.apple.security.files.user-selected.read-write: true
         com.apple.security.application-groups:
           - group.app.bitchord.BitChord

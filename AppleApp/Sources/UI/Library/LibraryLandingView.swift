@@ -23,6 +23,7 @@ struct LibraryLandingView: View {
     @State private var dataGeneration: Int64?
     @State private var loading = true
     @State private var error: String?
+    @State private var hiddenPlaylists = HiddenPlaylistsStore.shared
 
     var body: some View {
         ScrollView {
@@ -225,12 +226,17 @@ struct LibraryLandingView: View {
         let pinned = PlaylistPinning.pinnedIds()
         return shelves.map { shelf in
             guard isPlaylistsShelf(shelf) else { return shelf }
-            let items = shelf.items.sorted { a, b in
-                let ap = pinned.contains(a.browseId ?? "")
-                let bp = pinned.contains(b.browseId ?? "")
-                if ap == bp { return false }
-                return ap && !bp
-            }
+            let items = shelf.items
+                .filter { card in
+                    guard let id = card.browseId, !id.isEmpty else { return true }
+                    return !hiddenPlaylists.isHidden(id)
+                }
+                .sorted { a, b in
+                    let ap = pinned.contains(a.browseId ?? "")
+                    let bp = pinned.contains(b.browseId ?? "")
+                    if ap == bp { return false }
+                    return ap && !bp
+                }
             return FeedShelf(title: shelf.title, items: items, subtitle: shelf.subtitle)
         }
     }
