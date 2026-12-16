@@ -79,7 +79,7 @@ struct ConnectSettingsView: View {
                                     Text(computer.name)
                                     Text(isConnected(computer) ? "Connected" : platformLabel(computer.platform, computer.form))
                                         .font(.caption)
-                                        .foregroundStyle(isConnected(computer) ? .green : .secondary)
+                                        .foregroundStyle(isConnected(computer) ? Color.green : Color.secondary)
                                 }
                                 Spacer()
                                 Button("Forget", role: .destructive) {
