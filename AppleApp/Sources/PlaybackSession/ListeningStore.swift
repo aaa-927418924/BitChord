@@ -773,7 +773,12 @@ final class ListeningStore {
         let remainderHours = (0..<24).map { max(0, monthHours[$0] - usedHours[$0]) }
         if !remainder.isEmpty {
             let trackedDays = Set(dayTracks.keys.compactMap { Int($0.suffix(2)) })
-            let untracked = stored.days.filter { !trackedDays.contains($0.key) && $0.value > 0 }
+            let untracked: [Int: Double] = Dictionary(
+                uniqueKeysWithValues: stored.days
+
+                    .filter { !trackedDays.contains($0.key) && $0.value > 0 }
+                    .map { ($0.key, $0.value) }
+            )
             let totalUntracked = untracked.values.reduce(0.0) { $0 + $1 }
             if totalUntracked > 0 {
                 let playDay = untracked.max { $0.value < $1.value }?.key
