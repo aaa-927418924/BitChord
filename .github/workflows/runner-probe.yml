@@ -11,6 +11,10 @@ jobs:
           uname -a
           ls -d /Applications/Xcode*.app 2>/dev/null || true
           xcodebuild -version || true
+  macos15:
+    runs-on: macos-15
+    steps:
+      - run: uname -a
   xcode27:
     runs-on: xcode-27
     steps:
