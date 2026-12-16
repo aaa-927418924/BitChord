@@ -332,5 +332,6 @@ object HomeBridge {
     }
 
     private suspend fun fetchHistory(): List<Song> =
-        InnertubeParser.collectSongsDeep(Innertube.browse(HISTORY)).distinctBy { it.videoId }
+        InnertubeParser.collectSongsDeep(Innertube.browse(HISTORY), includeHistoryTokens = true)
+            .distinctBy { it.videoId }
 }

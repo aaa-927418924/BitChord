@@ -20,6 +20,18 @@ extension SettingsView {
             )
         }
         #endif
+        rows.row("Loudness Normalization", "loudness", "normalize", "normalization", "volume", "consistent", "level") {
+            SettingsToggleLine(
+                glyph: .loudness,
+                title: "Loudness Normalization",
+                subtitle: "Evens out volume between songs; loud tracks are turned down and quiet tracks are never boosted.",
+                isOn: $loudness
+            )
+            .disabled(controller.settingsAudioReadout.processingBypass != nil)
+            if let reason = controller.settingsAudioReadout.processingBypass {
+                Text(reason).font(.footnote).foregroundStyle(.secondary)
+            }
+        }
         rows.row("Crossfade", "blend", "fade", "transition", "gapless", "automix") {
             VStack(alignment: .leading, spacing: 6) {
                 SettingsSliderRow(glyph: .crossfade, title: "Crossfade",

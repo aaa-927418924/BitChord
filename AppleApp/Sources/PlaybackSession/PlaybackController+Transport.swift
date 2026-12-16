@@ -348,13 +348,8 @@ extension PlaybackController {
     }
 
     func cycleRepeat() {
-        let previous = repeatMode
-        let next: RepeatMode
-        switch previous {
-        case .off: next = .all
-        case .all: next = .one
-        case .one: next = .off
-        }
+        let previous = Self.normalizedRepeat(repeatMode)
+        let next: RepeatMode = previous == .one ? .all : .one
         // Repeat-all loops the queue as it stands; AutoPlay's endless supply of
         // new tracks is the opposite, so they come out first (upstream
         // onRepeatModeChanged / stashAutoplayTracks). Leaving ALL — including

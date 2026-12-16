@@ -205,11 +205,7 @@ extension NowPlayingView {
     }
 
     var repeatLabel: String {
-        switch controller.repeatMode {
-        case .one: "Repeat one"
-        case .all: "Repeat all"
-        case .off: "Repeat off"
-        }
+        controller.repeatMode == .one ? "Repeat one" : "Repeat all"
     }
 
     var moreMenu: some View {

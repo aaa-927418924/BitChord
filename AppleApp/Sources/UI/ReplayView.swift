@@ -184,6 +184,7 @@ struct ReplayView: View {
                 }
             }
             .onChange(of: period) { _, _ in reload() }
+            .onReceive(NotificationCenter.default.publisher(for: .listeningStoreDidChange)) { _ in reload() }
             .modifier(ReplayStoriesPresentation(
                 storyPage: $storyPage,
                 shareItem: $shareItem,
@@ -254,6 +255,9 @@ struct ReplayView: View {
 
                     chart("Top songs", rows: model.summary.songs.prefix(10).map {
                         ReplayChartRow(id: $0.id, rank: 0, title: $0.title, subtitle: $0.artist, art: $0.art, ms: $0.ms)
+                    }, onDelete: { row in
+                        ListeningStore.shared.removeTrack(row.id)
+                        reload()
                     }) { row in
                         if let song = model.summary.songs.first(where: { $0.id == row.id }) {
                             controller.play([
@@ -392,45 +396,65 @@ struct ReplayView: View {
         .background(.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
-    private func chart(_ title: String, rows: [ReplayChartRow], circular: Bool = false, onTap: @escaping (ReplayChartRow) -> Void) -> some View {
+    private func chart(
+        _ title: String,
+        rows: [ReplayChartRow],
+        circular: Bool = false,
+        onDelete: ((ReplayChartRow) -> Void)? = nil,
+        onTap: @escaping (ReplayChartRow) -> Void
+    ) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(title)
                 .font(.title3.weight(.bold))
                 .foregroundStyle(.white)
                 .padding(.horizontal, 24)
             ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-                Button { onTap(row) } label: {
-                    HStack(spacing: 12) {
-                        Text("\(index + 1)")
-                            .font(.callout.monospacedDigit().weight(.semibold))
-                            .foregroundStyle(.white.opacity(0.45))
-                            .frame(width: 22)
-                        if circular {
-                            Circle().fill(.white.opacity(0.12)).frame(width: 40, height: 40)
-                                .overlay {
-                                    ArtworkView(url: row.art, data: nil, side: 40)
-                                        .clipShape(Circle())
-                                }
-                        } else if row.art != nil {
-                            ArtworkView(url: row.art, data: nil, side: 40)
-                                .clipShape(.rect(cornerRadius: 6, style: .continuous))
-                        }
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(row.title).foregroundStyle(.white).lineLimit(1)
-                            if let subtitle = row.subtitle, !subtitle.isEmpty {
-                                Text(subtitle).font(.caption).foregroundStyle(.white.opacity(0.6)).lineLimit(1)
+                HStack(spacing: 6) {
+                    Button { onTap(row) } label: {
+                        HStack(spacing: 12) {
+                            Text("\(index + 1)")
+                                .font(.callout.monospacedDigit().weight(.semibold))
+                                .foregroundStyle(.white.opacity(0.45))
+                                .frame(width: 22)
+                            if circular {
+                                Circle().fill(.white.opacity(0.12)).frame(width: 40, height: 40)
+                                    .overlay {
+                                        ArtworkView(url: row.art, data: nil, side: 40)
+                                            .clipShape(Circle())
+                                    }
+                            } else if row.art != nil {
+                                ArtworkView(url: row.art, data: nil, side: 40)
+                                    .clipShape(.rect(cornerRadius: 6, style: .continuous))
                             }
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(row.title).foregroundStyle(.white).lineLimit(1)
+                                if let subtitle = row.subtitle, !subtitle.isEmpty {
+                                    Text(subtitle).font(.caption).foregroundStyle(.white.opacity(0.6)).lineLimit(1)
+                                }
+                            }
+                            Spacer(minLength: 4)
+                            Text("\(Int(row.ms / 60_000))m")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.white.opacity(0.55))
                         }
-                        Spacer()
-                        Text("\(Int(row.ms / 60_000))m")
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.white.opacity(0.55))
+                        .contentShape(.rect)
                     }
-                    .padding(.horizontal, 24)
-                    .padding(.vertical, 4)
-                    .contentShape(.rect)
+                    .buttonStyle(.plain)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    if let onDelete {
+                        Button(role: .destructive) { onDelete(row) } label: {
+                            Image(systemName: "trash")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.white.opacity(0.55))
+                                .frame(width: 32, height: 32)
+                                .contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Remove \(row.title) from Replay")
+                    }
                 }
-                .buttonStyle(.plain)
+                .padding(.horizontal, 24)
+                .padding(.vertical, 4)
             }
         }
     }
@@ -649,7 +673,7 @@ struct ReplayBanner: View {
 
     private var bannerDetail: String {
         if model.summary.isEmpty {
-            return "Top songs, artists, albums and genres — counted on this device"
+            return "Top songs, artists, albums and genres — counted on this device and connected devices"
         }
         return "\(ReplayModel.grouped(model.summary.minutes)) minutes listened · \(model.summary.totalPlays) plays"
     }

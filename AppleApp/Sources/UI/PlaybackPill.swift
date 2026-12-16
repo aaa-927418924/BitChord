@@ -205,8 +205,8 @@ struct PlaybackPill: View {
                         .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(controller.repeatMode == .off ? .primary : Color.accentColor)
-                .help(controller.repeatMode == .one ? "Repeat one" : controller.repeatMode == .all ? "Repeat all" : "Repeat off")
+                .foregroundStyle(Color.accentColor)
+                .help(controller.repeatMode == .one ? "Repeat one" : "Repeat all")
 
                 partyButton
             }

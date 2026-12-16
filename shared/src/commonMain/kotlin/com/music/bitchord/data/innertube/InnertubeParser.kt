@@ -159,6 +159,7 @@ object InnertubeParser {
     private fun parseResponsiveListItem(
         renderer: JsonObject?,
         fallback: Credits = Credits(),
+        includeHistoryToken: Boolean = false,
     ): Song? {
         if (renderer == null) return null
         val videoId = renderer.o("playlistItemData").s("videoId")
@@ -223,7 +224,50 @@ object InnertubeParser {
             // A music-video upload gives itself away with widescreen art
             // where a catalogue track has square cover art.
             isVideo = rowType == "video" || thumbnails.isNotSquare(),
+            feedbackToken = if (includeHistoryToken) historyFeedbackToken(renderer) else null,
         )
+    }
+
+    /**
+     * The feedback token for "Remove from history" in a row's own menu,
+     * mirroring the PC's history row parser: prefer the token whose nearby
+     * label names history, falling back to any feedback token the menu carries.
+     */
+    private fun historyFeedbackToken(renderer: JsonObject): String? {
+        val menu = renderer["menu"] ?: return null
+        var labelled: String? = null
+        var any: String? = null
+        fun textOf(obj: JsonObject): String {
+            val text = obj["text"] ?: return ""
+            if (text is JsonPrimitive) return text.contentOrNull.orEmpty()
+            if (text is JsonObject) {
+                (text["runs"] as? JsonArray)?.let { runs ->
+                    return runs.joinToString("") { run ->
+                        ((run as? JsonObject)?.get("text") as? JsonPrimitive)?.contentOrNull.orEmpty()
+                    }
+                }
+                return (text["simpleText"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            }
+            return ""
+        }
+        fun walk(node: JsonElement, underHistory: Boolean, depth: Int) {
+            if (depth > 12) return
+            when (node) {
+                is JsonObject -> {
+                    val history = underHistory || textOf(node).contains("history", ignoreCase = true)
+                    val token = (node["feedbackToken"] as? JsonPrimitive)?.contentOrNull
+                    if (!token.isNullOrEmpty()) {
+                        if (any == null) any = token
+                        if (history && labelled == null) labelled = token
+                    }
+                    node.values.forEach { walk(it, history, depth + 1) }
+                }
+                is JsonArray -> node.forEach { walk(it, underHistory, depth + 1) }
+                else -> Unit
+            }
+        }
+        walk(menu, false, 0)
+        return labelled ?: any
     }
 
     /** The artist / album pages a run list links out to, and their names. */
@@ -675,7 +719,7 @@ object InnertubeParser {
      * that carries a videoId. Layout-agnostic, so it survives the differences
      * between playlist and album pages.
      */
-    fun collectSongsDeep(root: JsonElement): List<Song> {
+    fun collectSongsDeep(root: JsonElement, includeHistoryTokens: Boolean = false): List<Song> {
         val out = LinkedHashMap<String, Song>()
         // A release's own rows are credited by its header, not one by one.
         val pageCredit = pageCredit(root)
@@ -683,7 +727,7 @@ object InnertubeParser {
             when (node) {
                 is JsonObject -> {
                     node["musicResponsiveListItemRenderer"]?.let { renderer ->
-                        parseResponsiveListItem(renderer as? JsonObject, pageCredit)
+                        parseResponsiveListItem(renderer as? JsonObject, pageCredit, includeHistoryTokens)
                             ?.let { out[it.videoId] = it }
                     }
                     node.values.forEach(::walk)

@@ -156,6 +156,15 @@ enum LibraryActions {
         }
     }
 
+    /// Removes one row from the account's listening history.
+    static func removeFromHistory(token: String) async -> String? {
+        await withCheckedContinuation { cont in
+            LibraryActionsBridge.shared.sendFeedback(token: token, callback: DoneCB { ok, msg in
+                cont.resume(returning: ok ? nil : (msg ?? "YouTube didn’t take the removal"))
+            })
+        }
+    }
+
     static func songMenu(videoId: String) async -> SongMenuDTO? {
         await withCheckedContinuation { cont in
             LibraryActionsBridge.shared.songMenu(videoId: videoId, callback: JsonCB { json, _ in

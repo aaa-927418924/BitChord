@@ -121,6 +121,11 @@ final class ConnectSession {
         sendBinary(frame)
     }
 
+    func sendSealedPayload(_ plain: Data) {
+        guard let channel, let frame = channel.seal(plain) else { return }
+        sendBinary(frame)
+    }
+
     private func send(_ data: Data, opcode: NWProtocolWebSocket.Opcode) {
         let metadata = NWProtocolWebSocket.Metadata(opcode: opcode)
         let context = NWConnection.ContentContext(identifier: "connect", metadata: [metadata])
@@ -183,6 +188,8 @@ final class ConnectService {
     @ObservationIgnored private var publisher: Task<Void, Never>?
     @ObservationIgnored private var lastQueueKey = ""
     @ObservationIgnored private var lastAutoplay: Bool?
+    @ObservationIgnored private var lastReplayRevision = -1
+    @ObservationIgnored private var lastReplaySentAt = Date.distantPast
     @ObservationIgnored private var windowStart = 0
     @ObservationIgnored private var listenerAttempt = 0
     @ObservationIgnored private let networkQueue = DispatchQueue(label: "app.bitchord.connect")
@@ -554,6 +561,7 @@ final class ConnectService {
         peers.append(ConnectPeer(id: client.id, name: displayName, platform: client.platform, form: client.form))
         startPublisherIfNeeded()
         publish(force: true)
+        sendReplaySync(to: [session])
     }
 
     func connectionClosed(_ session: ConnectSession, reason: String) {
@@ -598,6 +606,11 @@ final class ConnectService {
                 if let index = peers.firstIndex(where: { $0.id == id }) {
                     peers[index].name = newName
                 }
+            }
+        case "replaySync":
+            if let payload = message.replaySync, let peerId = session.peerId ?? session.clientHello?.id {
+                let localChanged = ListeningStore.shared.receiveReplaySync(from: peerId, payload: payload)
+                if localChanged { sendReplaySync(to: Array(sessions.values)) }
             }
         case "ping":
             if let at = message.at {
@@ -652,7 +665,7 @@ final class ConnectService {
             }
         case "repeat":
             if let raw = control.repeatMode {
-                let mode: PlaybackController.RepeatMode = raw == "all" ? .all : raw == "one" ? .one : .off
+                let mode: PlaybackController.RepeatMode = raw == "one" ? .one : .all
                 if controller.repeatMode != mode {
                     controller.repeatMode = mode
                 }
@@ -688,7 +701,7 @@ final class ConnectService {
         }
         let entries = playable.map { entry(for: $0) }
         if let rawRepeat = load.repeatMode {
-            controller.repeatMode = rawRepeat == "all" ? .all : rawRepeat == "one" ? .one : .off
+            controller.repeatMode = rawRepeat == "one" ? .one : .all
         }
         if let shuffle = load.shuffle, controller.shuffleEnabled != shuffle {
             controller.shuffleEnabled = shuffle
@@ -757,6 +770,8 @@ final class ConnectService {
         publisher = nil
         lastQueueKey = ""
         lastAutoplay = nil
+        lastReplayRevision = -1
+        lastReplaySentAt = Date.distantPast
         windowStart = 0
     }
 
@@ -792,6 +807,21 @@ final class ConnectService {
                 session.sendSealed(queueWire)
             }
         }
+
+        // Listening changes are sent at most every few seconds, like the PC.
+        let replayRevision = ListeningStore.shared.localRevision
+        if replayRevision != lastReplayRevision, Date().timeIntervalSince(lastReplaySentAt) >= 3 {
+            sendReplaySync(to: Array(sessions.values))
+        }
+    }
+
+    private func sendReplaySync(to targets: [ConnectSession]) {
+        guard !targets.isEmpty, let data = try? JSONEncoder().encode(ListeningStore.shared.replaySyncPayload()) else { return }
+        for session in targets {
+            session.sendSealedPayload(data)
+        }
+        lastReplayRevision = ListeningStore.shared.localRevision
+        lastReplaySentAt = Date()
     }
 
     private func snapshotState(_ controller: PlaybackController) -> ConnectState {
@@ -868,10 +898,6 @@ final class ConnectService {
     }
 
     private func repeatString(_ mode: PlaybackController.RepeatMode) -> String {
-        switch mode {
-        case .all: return "all"
-        case .one: return "one"
-        case .off: return "off"
-        }
+        mode == .one ? "one" : "all"
     }
 }

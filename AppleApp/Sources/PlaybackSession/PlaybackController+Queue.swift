@@ -420,7 +420,7 @@ extension PlaybackController {
         current = queue[snap.index]
         position = snap.position
         duration = current?.durationSeconds ?? 0
-        repeatMode = snap.repeatMode
+        repeatMode = Self.normalizedRepeat(snap.repeatMode)
         shuffleEnabled = snap.shuffleEnabled
         volume = snap.volume
         repeatAllStash = []

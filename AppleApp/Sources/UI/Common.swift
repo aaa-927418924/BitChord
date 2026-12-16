@@ -1083,7 +1083,7 @@ struct RepeatGlyph: View {
                     .offset(y: size * 0.02)
             }
         }
-        .accessibilityLabel(mode == .one ? "Repeat one" : mode == .all ? "Repeat all" : "Repeat off")
+        .accessibilityLabel(mode == .one ? "Repeat one" : "Repeat all")
     }
 }
 

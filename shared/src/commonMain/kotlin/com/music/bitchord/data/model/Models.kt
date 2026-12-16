@@ -38,6 +38,8 @@ data class Song(
     /** File path for local device tracks (Apple: a plain path or bookmark-resolved URL). */
     val localPath: String? = null,
     val sourceQuality: String? = null,
+    /** History rows only: the feedback token for YouTube's "Remove from history". */
+    val feedbackToken: String? = null,
 )
 
 /**

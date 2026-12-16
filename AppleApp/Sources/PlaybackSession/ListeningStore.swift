@@ -71,10 +71,20 @@ final class ListeningStore {
     static let shared = ListeningStore()
 
     private let v1Key = "listening_stats_v1"
+    private let deletedKey = "listening_deleted_v1"
+    private let remoteKey = "listening_remote_v1"
     private var currentId: String?
     private var lastSampleAt: Date?
     private var playedThisTrack: TimeInterval = 0
     private var playCounted = false
+    /// A track removed from Replay while still playing is ignored until playback moves on.
+    private var ignoredId: String?
+    /// Local deletions (videoId -> time removed, ms), shared with Connect as tombstones.
+    private var deleted: [String: Double] = [:]
+    /// The newest listening changes, so Connect knows when to publish a snapshot.
+    private(set) var localRevision = 0
+    /// Snapshots received from paired devices, keyed by Connect device id.
+    private var remoteSnapshots: [String: ReplaySyncPayload] = [:]
 
     /// Persistence, off the main thread and coalesced.
     ///
@@ -247,7 +257,31 @@ final class ListeningStore {
         } else {
             bucket = Bucket()
         }
+        if let data = UserDefaults.standard.data(forKey: deletedKey),
+           let decoded = try? JSONDecoder().decode([String: Double].self, from: data) {
+            deleted = decoded
+        }
+        if let data = UserDefaults.standard.data(forKey: remoteKey),
+           let decoded = try? JSONDecoder().decode([String: ReplaySyncPayload].self, from: data) {
+            remoteSnapshots = decoded
+        }
         migrateV1IfNeeded()
+    }
+
+    private func saveDeleted() {
+        if let data = try? JSONEncoder().encode(deleted) {
+            UserDefaults.standard.set(data, forKey: deletedKey)
+        }
+    }
+
+    private func saveRemoteSnapshots() {
+        if let data = try? JSONEncoder().encode(remoteSnapshots) {
+            UserDefaults.standard.set(data, forKey: remoteKey)
+        }
+    }
+
+    private func notifyChanged() {
+        NotificationCenter.default.post(name: .listeningStoreDidChange, object: nil)
     }
 
     func onSample(
@@ -260,6 +294,11 @@ final class ListeningStore {
             lastSampleAt = now
             playedThisTrack = 0
             playCounted = false
+            if ignoredId != id { ignoredId = nil }
+            return
+        }
+        if id == ignoredId {
+            lastSampleAt = now
             return
         }
         guard let last = lastSampleAt else { lastSampleAt = now; return }
@@ -324,87 +363,15 @@ final class ListeningStore {
         summary(period: .allTime, includeGenres: includeGenres)
     }
 
-    /// Period-filtered top songs / artists / albums / genres.
+    /// Period-filtered top songs / artists / albums / genres, merged across
+    /// this device and synced peers with removals applied.
     func summary(
         period: ListeningPeriod,
         includeGenres: Bool = true,
         now: Date = Date()
     ) -> ReplaySummary {
-        persist()
-        if period == .thisWeek { return weekSummary(includeGenres: includeGenres, now: now) }
-        let months = collected(period: period, now: now)
-        var tracks: [String: Track] = [:]
-        var artists: [String: NameEntry] = [:]
-        var albums: [String: NameEntry] = [:]
-        var hours = Array(repeating: 0.0, count: 24)
-        var days: [String: Double] = [:]
-        var earliest: String?
-
-        for month in months {
-            for entry in month.tracks {
-                if var existing = tracks[entry.id] {
-                    existing.ms += entry.ms
-                    existing.plays += entry.plays
-                    if existing.album == nil { existing.album = entry.album }
-                    if existing.albumId == nil { existing.albumId = entry.albumId }
-                    if existing.artistId == nil { existing.artistId = entry.artistId }
-                    if existing.art == nil { existing.art = entry.art }
-                    tracks[entry.id] = existing
-                } else {
-                    tracks[entry.id] = entry
-                }
-            }
-            for entry in month.artists {
-                let lead = Self.primaryArtist(entry.name) ?? entry.name
-                let key = lead.lowercased()
-                if var existing = artists[key] {
-                    existing.ms += entry.ms
-                    existing.plays += entry.plays
-                    if existing.art == nil { existing.art = entry.art }
-                    if existing.id == nil { existing.id = entry.id }
-                    artists[key] = existing
-                } else {
-                    artists[key] = NameEntry(
-                        name: lead, sub: entry.sub, art: entry.art,
-                        id: entry.id, ms: entry.ms, plays: entry.plays
-                    )
-                }
-            }
-            for entry in month.albums {
-                let key = Self.albumKey(entry.name, entry.sub ?? "")
-                if var existing = albums[key] {
-                    existing.ms += entry.ms
-                    existing.plays += entry.plays
-                    if existing.art == nil { existing.art = entry.art }
-                    if existing.id == nil { existing.id = entry.id }
-                    albums[key] = existing
-                } else {
-                    albums[key] = entry
-                }
-            }
-            for (i, value) in month.hours.prefix(24).enumerated() {
-                hours[i] += value
-            }
-            for (day, ms) in month.days {
-                let iso = "\(month.month)-\(String(format: "%02d", day))"
-                days[iso, default: 0] += ms
-            }
-            if earliest == nil || month.month < earliest! { earliest = month.month }
-        }
-
-        return assemble(
-            tracks: tracks,
-            artists: artists,
-            albums: albums,
-            hours: hours,
-            days: days,
-            earliest: earliest,
-            period: period,
-            includeGenres: includeGenres,
-            now: now
-        )
+        mergedSummary(period: period, includeGenres: includeGenres, now: now)
     }
-
 
     /// The shared tail of every period: rank what was collected and describe it.
     ///
@@ -607,6 +574,319 @@ final class ListeningStore {
         return result
     }
 
+    // MARK: - Replay deletion + sharing
+
+    private func newestLocalPlay(_ id: String) -> Double {
+        var newest = 0.0
+        if let t = open.tracks[id], let last = t.last { newest = last }
+        for key in Self.monthFiles() where key != open.key {
+            guard let month = Self.readMonth(key),
+                  let t = month.tracks.first(where: { $0.id == id }),
+                  let last = t.last else { continue }
+            if last > newest { newest = last }
+        }
+        return newest
+    }
+
+    @discardableResult
+    private func removeTrackLocally(_ id: String, tombstone: Double) -> Bool {
+        var changed = false
+        for key in Self.monthFiles() where key != open.key {
+            guard let stored = Self.readMonth(key) else { continue }
+            let cleaned = Self.cleanedMonth(stored, removing: id)
+            if cleaned.changed {
+                writeMonth(cleaned.month)
+                changed = true
+            }
+        }
+        if open.tracks[id] != nil || open.dayTracks.values.contains(where: { $0.contains(where: { $0.id == id }) }) {
+            let cleaned = Self.cleanedMonth(open.snapshot(), removing: id)
+            if cleaned.changed {
+                open = OpenBucket.from(cleaned.month)
+                changed = true
+            }
+        }
+        if bucket.tracks.removeValue(forKey: id) != nil { changed = true }
+        if tombstone > (deleted[id] ?? 0) {
+            deleted[id] = tombstone
+            changed = true
+        }
+        if changed {
+            saveDeleted()
+            localRevision &+= 1
+            persist()
+        }
+        return changed
+    }
+
+    /// Deletes a track from this device's Replay and records a tombstone peers can apply.
+    func removeTrack(_ id: String) {
+        guard !id.isEmpty else { return }
+        let now = Date().timeIntervalSince1970 * 1000
+        if currentId == id { ignoredId = id }
+        removeTrackLocally(id, tombstone: now)
+        notifyChanged()
+    }
+
+    private static func cleanedMonth(_ stored: StoredBucket, removing id: String) -> (month: StoredBucket, changed: Bool) {
+        var month = stored
+        var changed = false
+        var removedByDay: [Int: Double] = [:]
+        if let dt = month.dayTracks {
+            var updated = dt
+            for (dayKey, entries) in dt {
+                let removedMs = entries.filter { $0.id == id }.reduce(0.0) { $0 + $1.ms }
+                if removedMs > 0, let day = Int(dayKey.suffix(2)) {
+                    removedByDay[day, default: 0] += removedMs
+                }
+                let filtered = entries.filter { $0.id != id }
+                if filtered.count != entries.count {
+                    updated[dayKey] = filtered
+                    changed = true
+                }
+            }
+            month.dayTracks = updated
+        }
+        if month.tracks.contains(where: { $0.id == id }) {
+            let oldTotal = month.tracks.reduce(0.0) { $0 + $1.ms }
+            month.tracks.removeAll { $0.id == id }
+            let newTotal = month.tracks.reduce(0.0) { $0 + $1.ms }
+            let ratio = oldTotal > 0 ? max(0, newTotal / oldTotal) : 1
+
+            month.hours = month.hours.map { $0 * ratio }
+            if let dh = month.dayHours {
+                month.dayHours = dh.mapValues { $0.map { $0 * ratio } }
+            }
+            var newDays: [Int: Double] = [:]
+            for (day, ms) in month.days {
+                if let exact = removedByDay[day] {
+                    newDays[day] = max(0, ms - exact)
+                } else {
+                    newDays[day] = ms * ratio
+                }
+            }
+            month.days = newDays
+            let rebuilt = Self.rebuiltNames(month.tracks)
+            month.artists = rebuilt.artists
+            month.albums = rebuilt.albums
+            changed = true
+        }
+        return (month, changed)
+    }
+
+    private static func rebuiltNames(_ tracks: [Track]) -> (artists: [NameEntry], albums: [NameEntry]) {
+        var artists: [String: NameEntry] = [:]
+        var albums: [String: NameEntry] = [:]
+        for t in tracks {
+            if let lead = primaryArtist(t.artist) {
+                let key = lead.lowercased()
+                var row = artists[key] ?? NameEntry(name: lead, sub: nil, art: t.art, id: t.artistId, ms: 0, plays: 0)
+                row.ms += t.ms
+                row.plays += t.plays
+                if row.id == nil { row.id = t.artistId }
+                if row.art == nil { row.art = t.art }
+                artists[key] = row
+            }
+            if let album = t.album, !album.isEmpty {
+                let key = albumKey(album, t.artist)
+                var row = albums[key] ?? NameEntry(name: album, sub: t.artist, art: t.art, id: t.albumId, ms: 0, plays: 0)
+                row.ms += t.ms
+                row.plays += t.plays
+                if row.id == nil { row.id = t.albumId }
+                if row.art == nil { row.art = t.art }
+                albums[key] = row
+            }
+        }
+        return (Array(artists.values), Array(albums.values))
+    }
+
+    private func replayWireMonths() -> [ReplaySyncWireMonth] {
+        collected(period: .allTime).map { Self.wireMonth(from: $0) }
+    }
+
+    func replaySyncPayload() -> ReplaySyncPayload {
+        ReplaySyncPayload(months: replayWireMonths(), deleted: deleted.isEmpty ? nil : deleted)
+    }
+
+    /// Stores a peer's snapshot and applies its tombstones locally.
+    /// Returns true when local data changed (so the caller can publish back).
+    @discardableResult
+    func receiveReplaySync(from deviceId: String, payload: ReplaySyncPayload) -> Bool {
+        guard !deviceId.isEmpty else { return false }
+        remoteSnapshots[deviceId] = payload
+        saveRemoteSnapshots()
+        var localChanged = false
+        if let tombstones = payload.deleted {
+            for (id, rawTime) in tombstones where rawTime > 0 {
+                if newestLocalPlay(id) > rawTime { continue }
+                if removeTrackLocally(id, tombstone: rawTime) { localChanged = true }
+            }
+        }
+        notifyChanged()
+        return localChanged
+    }
+
+    private static func normalizedHours(_ hours: [Double]) -> [Double] {
+        (0..<24).map { index in
+            guard index < hours.count, hours[index].isFinite, hours[index] > 0 else { return 0 }
+            return hours[index]
+        }
+    }
+
+    /// A local month in the wire shape PC Replay expects. Local day rows only
+    /// keep the recent 21 days, so the older remainder is put on day 01 (which
+    /// never falls inside the current week when it exists) to preserve totals.
+    private static func wireMonth(from stored: StoredBucket) -> ReplaySyncWireMonth {
+        var tracks: [String: Track] = [:]
+        for t in stored.tracks { tracks[t.id] = t }
+
+        var days: [String: ReplaySyncWireDay] = [:]
+        var usedMs: [String: Double] = [:]
+        var usedPlays: [String: Int] = [:]
+        var usedHours = Array(repeating: 0.0, count: 24)
+        let dayTracks = stored.dayTracks ?? [:]
+        let dayHours = stored.dayHours ?? [:]
+        for dayKey in Set(dayTracks.keys).union(dayHours.keys) {
+            let entries = dayTracks[dayKey] ?? []
+            var counts: [String: ReplaySyncWireCount] = [:]
+            for entry in entries where entry.ms > 0 {
+                counts[entry.id] = ReplaySyncWireCount(ms: entry.ms, plays: max(0, entry.plays))
+                usedMs[entry.id, default: 0] += entry.ms
+                usedPlays[entry.id, default: 0] += max(0, entry.plays)
+            }
+            let hours = normalizedHours(dayHours[dayKey] ?? [])
+            for i in 0..<24 { usedHours[i] += hours[i] }
+            if !counts.isEmpty {
+                days[dayKey] = ReplaySyncWireDay(hours: hours, tracks: counts)
+            }
+        }
+
+        var remainder: [String: ReplaySyncWireCount] = [:]
+        for t in stored.tracks {
+            let ms = max(0, t.ms - (usedMs[t.id] ?? 0))
+            let plays = max(0, t.plays - (usedPlays[t.id] ?? 0))
+            if ms > 0 || plays > 0 {
+                remainder[t.id] = ReplaySyncWireCount(ms: ms, plays: plays)
+            }
+        }
+        let monthHours = normalizedHours(stored.hours)
+        let remainderHours = (0..<24).map { max(0, monthHours[$0] - usedHours[$0]) }
+        if !remainder.isEmpty {
+            let trackedDays = Set(dayTracks.keys.compactMap { Int($0.suffix(2)) })
+            let untracked = stored.days.filter { !trackedDays.contains($0.key) && $0.value > 0 }
+            let totalUntracked = untracked.values.reduce(0.0) { $0 + $1 }
+            if totalUntracked > 0 {
+                let playDay = untracked.max { $0.value < $1.value }?.key
+                for (day, dayMs) in untracked {
+                    let weight = dayMs / totalUntracked
+                    var counts: [String: ReplaySyncWireCount] = [:]
+                    for (id, count) in remainder {
+                        let ms = count.ms * weight
+                        let plays = day == playDay ? count.plays : 0
+                        if ms > 0 || plays > 0 {
+                            counts[id] = ReplaySyncWireCount(ms: ms, plays: plays)
+                        }
+                    }
+                    let key = "\(stored.month)-\(String(format: "%02d", day))"
+                    days[key] = ReplaySyncWireDay(
+                        hours: remainderHours.map { $0 * weight },
+                        tracks: counts
+                    )
+                }
+            } else {
+                let fallbackKey = "\(stored.month)-01"
+                if var existing = days[fallbackKey] {
+                    for (id, count) in remainder {
+                        let current = existing.tracks[id] ?? ReplaySyncWireCount(ms: 0, plays: 0)
+                        existing.tracks[id] = ReplaySyncWireCount(
+                            ms: current.ms + count.ms,
+                            plays: current.plays + count.plays
+                        )
+                    }
+                    existing.hours = (0..<24).map { existing.hours[$0] + remainderHours[$0] }
+                    days[fallbackKey] = existing
+                } else {
+                    days[fallbackKey] = ReplaySyncWireDay(hours: remainderHours, tracks: remainder)
+                }
+            }
+        }
+        return ReplaySyncWireMonth(month: stored.month, tracks: tracks, days: days)
+    }
+
+    private func mergedSummary(
+        period: ListeningPeriod,
+        includeGenres: Bool,
+        now: Date
+    ) -> ReplaySummary {
+        var tombstones = deleted
+        for snapshot in remoteSnapshots.values {
+            for (id, time) in snapshot.deleted ?? [:] where time > (tombstones[id] ?? 0) {
+                tombstones[id] = time
+            }
+        }
+        var sources: [[ReplaySyncWireMonth]] = [replayWireMonths()]
+        for snapshot in remoteSnapshots.values { sources.append(snapshot.months) }
+
+        let weekStart = Calendar.current.startOfDay(for: ListeningPeriod.weekStart(now) ?? now)
+        var tracks: [String: Track] = [:]
+        var hours = Array(repeating: 0.0, count: 24)
+        var days: [String: Double] = [:]
+        var earliest: String?
+
+        for source in sources {
+            for month in source {
+                guard period.covers(month: month.month, now: now) else { continue }
+                var monthPlayed = false
+                for (dayKey, day) in month.days {
+                    if period == .thisWeek {
+                        guard let date = Self.date(fromDayKey: dayKey), date >= weekStart, date <= now else { continue }
+                    }
+                    var allowedDay = false
+                    for (trackId, count) in day.tracks {
+                        guard let meta = month.tracks[trackId] else { continue }
+                        if let removedAt = tombstones[trackId], (meta.last ?? 0) <= removedAt { continue }
+                        if count.ms <= 0 { continue }
+                        allowedDay = true
+                        monthPlayed = true
+                        if var existing = tracks[trackId] {
+                            existing.ms += count.ms
+                            existing.plays += count.plays
+                            if existing.album == nil { existing.album = meta.album }
+                            if existing.albumId == nil { existing.albumId = meta.albumId }
+                            if existing.artistId == nil { existing.artistId = meta.artistId }
+                            if existing.art == nil { existing.art = meta.art }
+                            if let last = meta.last, last > (existing.last ?? 0) { existing.last = last }
+                            tracks[trackId] = existing
+                        } else {
+                            var merged = meta
+                            merged.ms = count.ms
+                            merged.plays = count.plays
+                            tracks[trackId] = merged
+                        }
+                        days[dayKey, default: 0] += count.ms
+                    }
+                    if allowedDay {
+                        let dayHours = Self.normalizedHours(day.hours)
+                        for i in 0..<24 { hours[i] += dayHours[i] }
+                    }
+                }
+                if monthPlayed, earliest == nil || month.month < (earliest ?? "") { earliest = month.month }
+            }
+        }
+
+        return assemble(
+            tracks: tracks,
+            artists: [:],
+            albums: [:],
+            hours: hours,
+            days: days,
+            earliest: earliest,
+            period: period,
+            includeGenres: includeGenres,
+            now: now
+        )
+    }
+
     func exportJSON() -> Data? {
         persist()
         let months = collected(period: .allTime)
@@ -638,6 +918,11 @@ final class ListeningStore {
         playedMs: Double, countsAsPlay: Bool, at: Date
     ) {
         rolloverIfNeeded(at)
+        if deleted[id] != nil {
+            deleted.removeValue(forKey: id)
+            saveDeleted()
+        }
+        localRevision &+= 1
         var track = open.tracks[id] ?? Track(
             id: id, title: title, artist: artist, album: album,
             albumId: albumId, artistId: artistId, art: art, ms: 0, plays: 0, last: nil
@@ -922,6 +1207,12 @@ final class ListeningStore {
 }
 
 private let listeningCreditPattern = #"\s*,\s*|\s+&\s+|\s+x\s+|\s+feat\.?\s+|\s+ft\.?\s+|\s+featuring\s+"#
+
+extension Notification.Name {
+    /// Posted when Replay's inputs change in a way the open UI should reload
+    /// (a track was removed locally or a peer's snapshot arrived).
+    static let listeningStoreDidChange = Notification.Name("app.bitchord.listeningStoreDidChange")
+}
 
 struct Ranked: Identifiable {
     var name: String

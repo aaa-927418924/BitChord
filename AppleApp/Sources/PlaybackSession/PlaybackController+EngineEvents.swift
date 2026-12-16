@@ -81,7 +81,7 @@ extension PlaybackController {
         } else if let next = nextPlayableIndex(after: playingIndex) {
             // The armed track, which is the next one not stepped over.
             playingIndex = next
-        } else if repeatMode == .all, !queue.isEmpty {
+        } else if !queue.isEmpty {
             playingIndex = 0
         } else {
             return
@@ -164,28 +164,17 @@ extension PlaybackController {
         dolbyRenderer?.stop()
         dolbyRenderer = nil
         engineLoadedId = nil
-        switch repeatMode {
+        switch Self.normalizedRepeat(repeatMode) {
         case .one:
             // Automix self-mix should have handed off before EOS. A natural end
             // here means the blend never armed — reopen rather than sit stopped
             // (the previous seek-after-EOF path left the decoder finished).
             restartCurrentAfterNaturalEnd()
-        case .all:
+        case .all, .off:
             dolbyRenderer?.stop()
             dolbyRenderer = nil
             engineLoadedId = nil
             advanceToNext(userInitiated: false)
-        case .off:
-            if let next = nextPlayableIndex(after: playingIndex) {
-                automaticLoadEntryId = queue[next].id
-                loadCurrent(next, refreshAutoplay: false)
-                return
-            }
-            state = .stopped
-            position = 0
-            nowPlaying.updateRate(0.0, position: 0)
-            nowPlaying.stop()
-            deactivateAudioSessionIfIdle()
         }
     }
 
@@ -302,7 +291,7 @@ extension PlaybackController {
         if let next = nextPlayableIndex(after: playingIndex) { return queue[next] }
         // Including a one-item queue: Media3 wrap under REPEAT_ALL points next
         // at the same index, which is how a single track on repeat-all self-mixes.
-        if repeatMode == .all, !queue.isEmpty { return queue[0] }
+        if !queue.isEmpty { return queue[0] }
         return nil
     }
 }

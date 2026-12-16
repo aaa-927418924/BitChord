@@ -34,6 +34,8 @@ struct YouTubeSong: Codable, Identifiable, Hashable {
     let albumName: String?
     let isVideo: Bool?
     let setVideoId: String?
+    /// History rows only: YouTube's feedback token for "Remove from history".
+    let feedbackToken: String?
     var id: String { videoId }
 }
 

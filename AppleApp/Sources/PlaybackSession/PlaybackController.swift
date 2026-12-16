@@ -297,13 +297,24 @@ final class PlaybackController {
             || (repeatMode == .one && automixEnabled && current != nil)
     }
 
-    /// Upstream ExoPlayer `REPEAT_MODE_OFF / ALL / ONE`.
+    /// Upstream ExoPlayer `REPEAT_MODE_OFF / ALL / ONE`; off is legacy wire
+    /// input only and is normalised to playlist repeat.
     enum RepeatMode: Int, CaseIterable {
         case off, all, one
     }
 
-    var repeatMode: RepeatMode = .off {
-        didSet { syncSkipMixEnabled() }
+    static func normalizedRepeat(_ mode: RepeatMode) -> RepeatMode {
+        mode == .one ? .one : .all
+    }
+
+    var repeatMode: RepeatMode = .all {
+        didSet {
+            if repeatMode == .off {
+                repeatMode = .all
+                return
+            }
+            syncSkipMixEnabled()
+        }
     }
     var shuffleEnabled = false
     /// AutoPlay tail removed while repeat-all is on, put back when it ends —

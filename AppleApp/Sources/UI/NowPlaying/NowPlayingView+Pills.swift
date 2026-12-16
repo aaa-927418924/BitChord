@@ -297,9 +297,9 @@ extension NowPlayingView {
                         Image(.bchRepeat).resizable().scaledToFit().frame(width: 22, height: 22)
                     }
                 }
-                .foregroundStyle(.white.opacity(controller.repeatMode == .off ? 0.75 : 1))
+                .foregroundStyle(.white)
                 .frame(width: 52, height: 44)
-                .background(.white.opacity(controller.repeatMode == .off ? 0 : 0.14))
+                .background(.white.opacity(0.14))
             }
             .buttonStyle(.plain)
             .accessibilityLabel(repeatLabel)

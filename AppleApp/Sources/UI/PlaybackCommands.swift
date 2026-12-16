@@ -230,11 +230,7 @@ struct PlaybackCommands: Commands {
     /// to, because the menu is also the readout: somebody opening Controls wants
     /// to know whether repeat is on, not to be told what happens if they press it.
     private var repeatTitle: String {
-        switch controller.repeatMode {
-        case .off: "Repeat Off"
-        case .all: "Repeat All"
-        case .one: "Repeat One"
-        }
+        controller.repeatMode == .one ? "Repeat One" : "Repeat All"
     }
 
     private func downloadTitle(_ entry: QueueEntry) -> String {

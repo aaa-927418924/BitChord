@@ -83,7 +83,9 @@ enum LastPlayed {
             tracks: tracks,
             index: stored.index.clamped(to: 0...max(0, tracks.count - 1)),
             position: Double(max(0, stored.positionMs)) / 1000,
-            repeatMode: PlaybackController.RepeatMode(rawValue: stored.repeatMode) ?? .off,
+            repeatMode: PlaybackController.normalizedRepeat(
+                PlaybackController.RepeatMode(rawValue: stored.repeatMode) ?? .all
+            ),
             shuffleEnabled: stored.shuffle,
             volume: boundedVolume(stored.volume),
             contextID: stored.contextID,
