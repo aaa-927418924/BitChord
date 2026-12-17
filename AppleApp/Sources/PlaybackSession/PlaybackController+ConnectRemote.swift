@@ -149,13 +149,14 @@ extension PlaybackController {
             lyricsTranslator.reset()
         }
         if let entry {
+            let shown = current ?? entry
             nowPlaying.update(
-                id: entry.id,
-                title: entry.title,
-                artist: entry.artist,
+                id: shown.id,
+                title: shown.title,
+                artist: shown.artist,
                 duration: liveDuration,
-                artworkData: entry.artworkData,
-                thumbnailUrl: entry.thumbnailUrl,
+                artworkData: shown.artworkData,
+                thumbnailUrl: shown.thumbnailUrl,
                 isPlaying: connectMirrorPlaying,
                 position: positionSec
             )
@@ -165,7 +166,7 @@ extension PlaybackController {
                 canSeek: liveDuration > 0
             )
             widgetPublisher.publish(
-                entry: entry,
+                entry: shown,
                 isPlaying: connectMirrorPlaying,
                 canNext: canPlayNext,
                 canPrevious: canPlayPrevious
