@@ -291,6 +291,22 @@ struct RootView: View {
         }
     }
 
+    private var pairingRequestPresented: Binding<ConnectPairingRequest?> {
+        Binding(
+            get: { connect.pairingRequest },
+            set: { request in
+                if request == nil { connect.declinePairing() }
+            }
+        )
+    }
+
+    private var renamePlaylistPresented: Binding<Bool> {
+        Binding(
+            get: { appModel.playlistRename != nil },
+            set: { if !$0 { appModel.playlistRename = nil } }
+        )
+    }
+
     @ViewBuilder
     private var shell: some View {
         #if os(macOS)
@@ -344,23 +360,6 @@ struct RootView: View {
     private var visibleSidebarPlaylists: [UserPlaylistDTO] {
         sidebarPlaylists.filter { !hiddenPlaylists.isHidden($0.playlistId) }
     }
-
-    private var pairingRequestPresented: Binding<ConnectPairingRequest?> {
-        Binding(
-            get: { connect.pairingRequest },
-            set: { request in
-                if request == nil { connect.declinePairing() }
-            }
-        )
-    }
-
-    private var renamePlaylistPresented: Binding<Bool> {
-        Binding(
-            get: { appModel.playlistRename != nil },
-            set: { if !$0 { appModel.playlistRename = nil } }
-        )
-    }
-
 
     private func loadSidebarPlaylists() async {
         guard auth.signedIn, sizeClass == .regular else {
