@@ -358,7 +358,11 @@ struct LyricSweepRenderer: TextRenderer {
 
     var displayPadding: EdgeInsets {
         let room = LyricStyle.glowRadius * 2
-        return EdgeInsets(top: room, leading: room, bottom: room, trailing: room)
+        // Reserve room for the bloom vertically only. Along the line, SwiftUI's
+        // text layout lets the rendered glyphs use this horizontal padding as
+        // extra width; an active row then wraps wider than the inactive row and
+        // pushes its last word off screen while that line is being sung.
+        return EdgeInsets(top: room, leading: 0, bottom: room, trailing: 0)
     }
 
     func draw(layout: Text.Layout, in context: inout GraphicsContext) {

@@ -9,7 +9,9 @@ import AppIntents
 // WidgetStatePublisher. The extension never links native-core and never
 // touches the network. Tapping opens the player (deep link §9).
 
-private let groupDefaults = UserDefaults(suiteName: "group.app.bitchord.BitChord")
+private var groupDefaults: UserDefaults? {
+    UserDefaults(suiteName: BitChordWidget.appGroup)
+}
 
 struct MediaWidgetEntry: TimelineEntry {
     let date: Date
@@ -160,7 +162,7 @@ private extension Image {
 
 struct BitChordMediaWidget: Widget {
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: "BitChordMediaWidget", provider: MediaWidgetProvider()) { entry in
+        StaticConfiguration(kind: BitChordWidget.kind, provider: MediaWidgetProvider()) { entry in
             MediaWidgetView(entry: entry)
         }
         .configurationDisplayName("BitChord")
@@ -188,7 +190,9 @@ struct WidgetTransportIntent: AppIntent {
     init(command: String) { self.command = command }
 
     func perform() async throws -> some IntentResult {
-        UserDefaults(suiteName: "group.app.bitchord.BitChord")?.set(command, forKey: "widget.command")
+        let defaults = UserDefaults(suiteName: BitChordWidget.appGroup)
+        defaults?.set(command, forKey: "widget.command")
+        defaults?.synchronize()
         return .result()
     }
 }

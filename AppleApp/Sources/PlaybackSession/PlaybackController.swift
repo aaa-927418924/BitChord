@@ -786,6 +786,7 @@ final class PlaybackController {
         positionTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
+                self.pollWidgetCommands()
                 if self.connectMirroring { return }
                 if !NetworkQuality.shared.connected {
                     ListeningStore.shared.suspendSampling()
@@ -799,7 +800,6 @@ final class PlaybackController {
                     }
                 }
                 for event in drainTechnicalEvents() { self.debugLog.record(event) }
-                self.pollWidgetCommands()
                 self.pollStreamRecovery()
                 guard self.state == .playing else { return }
                 // Load/handoff snapshots precede the first rendered chunk. Refresh

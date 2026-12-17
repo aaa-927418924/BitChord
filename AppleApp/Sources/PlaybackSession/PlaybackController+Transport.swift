@@ -44,6 +44,12 @@ extension PlaybackController {
             holdAfterLoad = true
             state = .paused
             nowPlaying.updateRate(0, position: position)
+            widgetPublisher.publish(
+                entry: current,
+                isPlaying: false,
+                canNext: canPlayNext,
+                canPrevious: canPlayPrevious
+            )
             VideoPlayback.shared.transportClockChanged()
             return
         }
@@ -162,6 +168,12 @@ extension PlaybackController {
                         self.positionSampledAt = Date()
                         self.nowPlaying.updateRate(speed, position: self.position)
                         self.nowPlaying.playbackDidStart()
+                        self.widgetPublisher.publish(
+                            entry: self.current,
+                            isPlaying: true,
+                            canNext: self.canPlayNext,
+                            canPrevious: self.canPlayPrevious
+                        )
                         VideoPlayback.shared.transportClockChanged()
                     } catch {
                         self.nowPlaying.updateRate(0, position: self.position)
@@ -188,6 +200,12 @@ extension PlaybackController {
         state = .paused
         positionSampledAt = Date()
         nowPlaying.updateRate(0, position: position)
+        widgetPublisher.publish(
+            entry: current,
+            isPlaying: false,
+            canNext: canPlayNext,
+            canPrevious: canPlayPrevious
+        )
         persistSession()
     }
 
@@ -214,6 +232,12 @@ extension PlaybackController {
             loadSubmissionGate.advance(to: playGeneration) { try? engine.stop() }
         }
         nowPlaying.updateRate(0, position: position)
+        widgetPublisher.publish(
+            entry: current,
+            isPlaying: false,
+            canNext: canPlayNext,
+            canPrevious: canPlayPrevious
+        )
         persistSession()
         // Ordinary pause is a resumable media session. On iOS deactivation
         // drops native eligibility and invalidates RemoteIO; on macOS it gives

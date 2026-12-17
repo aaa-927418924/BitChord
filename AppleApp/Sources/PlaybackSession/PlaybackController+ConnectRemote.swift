@@ -164,18 +164,26 @@ extension PlaybackController {
                 canPrevious: canPlayPrevious,
                 canSeek: liveDuration > 0
             )
+            widgetPublisher.publish(
+                entry: entry,
+                isPlaying: connectMirrorPlaying,
+                canNext: canPlayNext,
+                canPrevious: canPlayPrevious
+            )
         } else {
             nowPlaying.stop()
         }
         connectMirrorApplying = false
         if let entry, entry.id != previousId {
             fetchLyrics(for: entry)
+            refreshArtwork(entry, source: nil)
         }
         _ = sourceId
     }
 
     func tickConnectMirror() {
         guard connectMirroring else { return }
+        pollWidgetCommands()
         if connectMirrorPlaying {
             let elapsed = Date().timeIntervalSince(connectMirrorPositionAt)
             let next = connectMirrorPositionBase + elapsed * connectMirrorRate
@@ -240,6 +248,12 @@ extension PlaybackController {
                 canNext: canPlayNext,
                 canPrevious: canPlayPrevious,
                 canSeek: duration > 0
+            )
+            widgetPublisher.publish(
+                entry: entry,
+                isPlaying: false,
+                canNext: canPlayNext,
+                canPrevious: canPlayPrevious
             )
         } else {
             nowPlaying.stop()

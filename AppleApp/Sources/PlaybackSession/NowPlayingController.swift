@@ -6,6 +6,7 @@ import AppKit
 import UIKit
 #endif
 import MediaPlayer
+import WidgetKit
 import BitChordShared
 #if os(iOS)
 import NowPlaying
@@ -626,25 +627,44 @@ private final class ModernNowPlayingSession: NowPlayingSessionDriver {
 /// container resolution and must never block the UI.
 @MainActor
 final class WidgetStatePublisher {
+    private struct Snapshot: Equatable {
+        let title: String
+        let artist: String
+        let isPlaying: Bool
+        let canNext: Bool
+        let canPrevious: Bool
+        let artwork: Data?
+    }
+
+    private var lastPublished: Snapshot?
+
     func publish(entry: QueueEntry?, isPlaying: Bool, canNext: Bool, canPrevious: Bool) {
         guard let entry else { return }
-        let group = "group.app.bitchord.BitChord"
+        let group = BitChordWidget.appGroup
         // Unprovisioned App Groups hang cfprefsd on write — skip when the
         // container is missing rather than compiling DEBUG out entirely.
         guard FileManager.default.containerURL(
             forSecurityApplicationGroupIdentifier: group
         ) != nil else { return }
-        let title = entry.title
-        let artist = entry.artist
-        let artwork = entry.artworkData
+        let snapshot = Snapshot(
+            title: entry.title,
+            artist: entry.artist,
+            isPlaying: isPlaying,
+            canNext: canNext,
+            canPrevious: canPrevious,
+            artwork: entry.artworkData
+        )
+        guard snapshot != lastPublished else { return }
+        lastPublished = snapshot
+        let artwork = snapshot.artwork
         let artworkURL = Self.artworkFileURL()
         DispatchQueue.global(qos: .utility).async {
             guard let defaults = UserDefaults(suiteName: group) else { return }
-            defaults.set(title, forKey: "widget.title")
-            defaults.set(artist, forKey: "widget.artist")
-            defaults.set(isPlaying, forKey: "widget.playing")
-            defaults.set(canNext, forKey: "widget.canNext")
-            defaults.set(canPrevious, forKey: "widget.canPrevious")
+            defaults.set(snapshot.title, forKey: "widget.title")
+            defaults.set(snapshot.artist, forKey: "widget.artist")
+            defaults.set(snapshot.isPlaying, forKey: "widget.playing")
+            defaults.set(snapshot.canNext, forKey: "widget.canNext")
+            defaults.set(snapshot.canPrevious, forKey: "widget.canPrevious")
             if let artwork {
                 if let url = artworkURL {
                     try? artwork.write(to: url, options: .atomic)
@@ -653,12 +673,16 @@ final class WidgetStatePublisher {
             } else {
                 defaults.removeObject(forKey: "widget.artworkPath")
             }
+            defaults.synchronize()
+            DispatchQueue.main.async {
+                WidgetCenter.shared.reloadTimelines(ofKind: BitChordWidget.kind)
+            }
         }
     }
 
     nonisolated private static func artworkFileURL() -> URL? {
         guard let container = FileManager.default.containerURL(
-            forSecurityApplicationGroupIdentifier: "group.app.bitchord.BitChord"
+            forSecurityApplicationGroupIdentifier: BitChordWidget.appGroup
         ) else { return nil }
         return container.appendingPathComponent("widget-artwork.jpg")
     }
