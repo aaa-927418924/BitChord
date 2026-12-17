@@ -321,8 +321,25 @@ end run
 APPLESCRIPT
 # The close/open round-trip above reads back Finder's persisted window state.
 # Confirm the saved directory entry exists before detaching the disk image.
+if [[ ! -f "$mountpoint/.DS_Store" ]]; then
+  for _ in 1 2 3 4 5; do
+    sleep 1
+    [[ -f "$mountpoint/.DS_Store" ]] && break
+  done
+fi
 [[ -f "$mountpoint/.DS_Store" ]] || fail 'Finder did not save a .DS_Store layout'
-hdiutil detach "$mounted_device" -quiet
+# Finder can still hold the mounted image briefly after the AppleScript closes
+# its window. Retry detaching instead of failing the whole release with
+# hdiutil's "resource busy" status (16); only force if the retries miss.
+for attempt in 1 2 3 4 5; do
+  if hdiutil detach "$mounted_device" -quiet; then
+    break
+  fi
+  if [[ "$attempt" -eq 5 ]]; then
+    hdiutil detach "$mounted_device" -force
+  fi
+  sleep 2
+done
 mounted_device=""
 hdiutil convert "$rw_image" -format UDZO -imagekey zlib-level=9 -o "$candidate" >/dev/null
 hdiutil verify "$candidate" >/dev/null
