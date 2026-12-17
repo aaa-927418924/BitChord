@@ -174,7 +174,14 @@ struct ReplayView: View {
                 replayPage
             }
         }
+        #if os(iOS)
+        // The iPad page keeps the navigation title and drops its in-page copy;
+        // the iPhone sheet keeps the in-page heading and drops the nav title.
+        .navigationTitle(embedded ? "Replay" : "")
+        .navigationBarTitleDisplayMode(embedded ? .large : .inline)
+        #else
         .navigationTitle("Replay")
+        #endif
         .toolbar {
             if !embedded {
                 ToolbarItem(placement: .cancellationAction) {
@@ -240,9 +247,11 @@ struct ReplayView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Replay")
-                            .font(.largeTitle.weight(.heavy))
-                            .foregroundStyle(.white)
+                        if !embedded {
+                            Text("Replay")
+                                .font(.largeTitle.weight(.heavy))
+                                .foregroundStyle(.white)
+                        }
                         Text(model.summary.label)
                             .font(.title3)
                             .foregroundStyle(.white.opacity(0.6))

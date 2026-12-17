@@ -56,7 +56,9 @@ struct RootView: View {
     @State private var pageHistories = PageHistories()
     /// The adaptable sidebar only honours a section's default visibility with
     /// customisation on, and it keeps the Playlists section out of the tab bar.
-    @State private var tabCustomization = TabViewCustomization()
+    /// The playlist/sidebar order lives in UserDefaults so drag-reordering
+    /// survives a relaunch; `@State` reset it to the declaration order.
+    @AppStorage("bitchord.sidebar.customization") private var tabCustomization = TabViewCustomization()
     /// The playlists' artwork for their sidebar rows, by playlist id. A sidebar
     /// row takes an image, not a view, so it is fetched ahead.
     @State private var sidebarArtwork: [String: UIImage] = [:]
