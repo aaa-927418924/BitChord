@@ -122,6 +122,8 @@ extension PlaybackController {
         qualityUpgradeTask?.cancel()
         qualityUpgradeTask = nil
         upgradeFor = nil
+        durationRepairTask?.cancel()
+        durationRepairTask = nil
         for task in regionTasks.values { task.cancel() }
         regionTasks = [:]
         preparedRegionSources = []

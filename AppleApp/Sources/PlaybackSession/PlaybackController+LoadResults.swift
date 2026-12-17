@@ -432,6 +432,7 @@ extension PlaybackController {
                 var muOutgoingDone = false
                 var muIncomingDone = false
                 while true {
+                    if MusicUnderstandingAnalyzer.isBackgrounded { return }
                     try Task.checkCancellation()
                     let stillPlanning = await MainActor.run { [weak self] in
                         guard let self else { return false }
@@ -527,6 +528,7 @@ extension PlaybackController {
                         }
                     }
                     let allowEffects = self.pacing.allowsEffect(for: transitionPair)
+                    if MusicUnderstandingAnalyzer.isBackgrounded { return }
                     let incomingSource = resolved.source
                     let incomingHeaders = resolved.headers
                     let rawPlan = await AnalysisTurns.take {
