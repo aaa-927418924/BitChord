@@ -154,9 +154,6 @@ struct PlaybackCommands: Commands {
                     Button(SongRatingActions.likeTitle(videoId)) {
                         Task { await SongRatingActions.toggleLike(videoId: videoId, controller: controller, toast: toast) }
                     }
-                    Button(SongRatingActions.dislikeTitle(videoId)) {
-                        Task { await SongRatingActions.toggleDislike(videoId: videoId, controller: controller, toast: toast) }
-                    }
                     Button("Add to Playlist…") {
                         appModel.playlistPicker = PlaylistPickerRequest(videoId: videoId, title: entry.title)
                     }

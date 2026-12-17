@@ -405,6 +405,11 @@ enum ConnectJSON {
         ["t": "pong", "at": at]
     }
 
+    /// Phone → computer background/foreground notice and immediate-sync request.
+    static func sync(active: Bool) -> [String: Any] {
+        ["t": "sync", "active": active]
+    }
+
     static func release(stop: Bool = true) -> [String: Any] {
         ["t": "release", "stop": stop]
     }

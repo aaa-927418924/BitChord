@@ -168,6 +168,9 @@ extension PlaybackController {
             nowPlaying.stop()
         }
         connectMirrorApplying = false
+        if let entry, entry.id != previousId {
+            fetchLyrics(for: entry)
+        }
         _ = sourceId
     }
 
@@ -178,6 +181,7 @@ extension PlaybackController {
             let next = connectMirrorPositionBase + elapsed * connectMirrorRate
             position = duration > 0 ? min(max(0, next), duration) : max(0, next)
         }
+        positionSampledAt = Date()
         if current != nil {
             nowPlaying.update(position: position)
         }

@@ -204,6 +204,10 @@ final class ConnectService {
     @ObservationIgnored private var remoteState: ConnectState?
     @ObservationIgnored private var remoteQueue: ConnectQueue?
     @ObservationIgnored private var remoteQueues: [String: ConnectQueue] = [:]
+    @ObservationIgnored private var suspendedForBackground = false
+    @ObservationIgnored private var pendingSelfSelection = false
+    @ObservationIgnored private var selfSelectionTimeout: Task<Void, Never>?
+    @ObservationIgnored private var mirrorRestoreTask: Task<Void, Never>?
 
     private init() {
         enabled = ConnectStore.enabled
@@ -229,10 +233,38 @@ final class ConnectService {
     }
 
     /// The listener may have been suspended by iOS while the app was in the
-    /// background. Restarting it on foreground gives Bonjour/TCP a fresh start.
+    /// background. If a session survived, ask the hub for one immediate full
+    /// snapshot; otherwise give Bonjour/TCP a fresh start.
     func resumeAfterForeground() {
         guard enabled else { return }
-        restartListener()
+        suspendedForBackground = false
+        if let session = hubSession ?? sessions.values.first {
+            mirrorRestoreTask?.cancel()
+            mirrorRestoreTask = nil
+            startPublisherIfNeeded()
+            session.sendSealed(ConnectJSON.sync(active: true))
+            publish(force: true)
+        } else {
+            restartListener()
+            if controller?.isConnectMirroring == true || remotePeerId != nil {
+                scheduleMirrorRestoreAfterDisconnect()
+            }
+        }
+    }
+
+    /// Stop app-level sync while the phone is in the background. The connection
+    /// itself is left alone so a surviving socket can resync in one round trip
+    ///; the hub also stops sending state to this peer.
+    func prepareForBackground() {
+        guard enabled else { return }
+        suspendedForBackground = true
+        let message = ConnectJSON.sync(active: false)
+        for session in sessions.values {
+            session.sendSealed(message)
+        }
+        stopPublisher()
+        mirrorRestoreTask?.cancel()
+        mirrorRestoreTask = nil
     }
 
     /// Called when the Connect settings screen appears. Starts a listener if
@@ -454,6 +486,12 @@ final class ConnectService {
         pendingPairing = nil
         pairingRequest = nil
         stopPublisher()
+        mirrorRestoreTask?.cancel()
+        mirrorRestoreTask = nil
+        selfSelectionTimeout?.cancel()
+        selfSelectionTimeout = nil
+        pendingSelfSelection = false
+        suspendedForBackground = false
         exitRemoteMirror(restoreLocal: true)
         hubSession = nil
         remoteQueues.removeAll()
@@ -661,8 +699,13 @@ final class ConnectService {
         let displayName = ConnectStore.find(client.id)?.name ?? client.name
         peers.removeAll { $0.id == client.id }
         peers.append(ConnectPeer(id: client.id, name: displayName, platform: client.platform, form: client.form))
-        startPublisherIfNeeded()
-        publish(force: true)
+        mirrorRestoreTask?.cancel()
+        mirrorRestoreTask = nil
+        if !suspendedForBackground {
+            startPublisherIfNeeded()
+            publish(force: true)
+            session.sendSealed(ConnectJSON.sync(active: true))
+        }
         sendReplaySync(to: [session])
     }
 
@@ -680,14 +723,23 @@ final class ConnectService {
             peers.removeAll { $0.id == id }
             if sessions.isEmpty {
                 stopPublisher()
-                exitRemoteMirror(restoreLocal: true)
                 hubSession = nil
-                remoteQueues.removeAll()
-                targets = [ConnectTarget(
-                    id: ConnectStore.deviceId, name: name,
-                    platform: ConnectStore.platform, form: ConnectStore.form
-                )]
-                activeTargetId = nil
+                if controller?.isConnectMirroring == true || remotePeerId != nil {
+                    // Keep the last remote display intact across a transient
+                    // disconnect: restoring the local snapshot here would flash
+                    // a different song before the foreground sync arrives.
+                    if !suspendedForBackground {
+                        scheduleMirrorRestoreAfterDisconnect()
+                    }
+                } else {
+                    exitRemoteMirror(restoreLocal: true)
+                    remoteQueues.removeAll()
+                    targets = [ConnectTarget(
+                        id: ConnectStore.deviceId, name: name,
+                        platform: ConnectStore.platform, form: ConnectStore.form
+                    )]
+                    activeTargetId = nil
+                }
             }
         }
         if hubSession === session {
@@ -695,9 +747,28 @@ final class ConnectService {
         }
     }
 
+    /// If the hub never comes back while the app is active, return to local playback.
+    private func scheduleMirrorRestoreAfterDisconnect() {
+        mirrorRestoreTask?.cancel()
+        mirrorRestoreTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(8))
+            guard !Task.isCancelled, let self else { return }
+            guard self.sessions.isEmpty, self.controller?.isConnectMirroring == true else { return }
+            self.exitRemoteMirror(restoreLocal: true)
+            self.remoteQueues.removeAll()
+            self.targets = [ConnectTarget(
+                id: ConnectStore.deviceId, name: self.name,
+                platform: ConnectStore.platform, form: ConnectStore.form
+            )]
+            self.activeTargetId = nil
+        }
+    }
+
     // MARK: - Session messages
 
     private func dispatch(_ message: ConnectIncoming, from session: ConnectSession) {
+        mirrorRestoreTask?.cancel()
+        mirrorRestoreTask = nil
         switch message.type {
         case "control":
             if let control = message.control {
@@ -720,6 +791,9 @@ final class ConnectService {
                 hubSession = session
                 targets = devices.targets
                 activeTargetId = devices.activeId
+                pendingSelfSelection = false
+                selfSelectionTimeout?.cancel()
+                selfSelectionTimeout = nil
                 if devices.activeId == nil, controller?.isConnectMirroring == true {
                     exitRemoteMirror(restoreLocal: true)
                 }
@@ -884,6 +958,7 @@ final class ConnectService {
     // MARK: - Publishing this device's playback
 
     private func startPublisherIfNeeded() {
+        guard !suspendedForBackground else { return }
         guard publisher == nil else { return }
         lastQueueKey = ""
         publisher = Task { @MainActor [weak self] in
@@ -911,6 +986,7 @@ final class ConnectService {
     }
 
     private func publish(force: Bool) {
+        guard !suspendedForBackground else { return }
         guard !sessions.isEmpty, let controller else { return }
         guard !controller.isConnectMirroring else { return }
         let state = snapshotState(controller)
@@ -1037,6 +1113,18 @@ extension ConnectService: ConnectRemoteControlling {
     /// playback there (including back to this device).
     func selectDevice(_ targetId: String) {
         guard let session = hubSession ?? sessions.values.first else { return }
+        selfSelectionTimeout?.cancel()
+        selfSelectionTimeout = nil
+        if targetId == ConnectStore.deviceId {
+            pendingSelfSelection = true
+            selfSelectionTimeout = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(4))
+                guard !Task.isCancelled else { return }
+                self?.pendingSelfSelection = false
+            }
+        } else {
+            pendingSelfSelection = false
+        }
         session.sendSealed(ConnectJSON.select(targetId: targetId))
     }
 
@@ -1048,6 +1136,10 @@ extension ConnectService: ConnectRemoteControlling {
             ?? targets.first(where: { $0.id == sourceId })?.name
             ?? session.peerName
         if state.active {
+            // Ignore stale active frames from the old source while we are
+            // switching playback to this device, or after the hub already
+            // named this device as the active one.
+            if pendingSelfSelection || activeTargetId == ConnectStore.deviceId { return }
             remotePeerId = sourceId
             remoteState = state
             activeTargetId = sourceId

@@ -79,6 +79,13 @@ extension PlaybackController {
     /// beatmatched transition can still stretch the incoming by up to 5 %, which
     /// over one 250 ms poll is at most 12 ms before the next engine sample.
     func livePosition(at now: Date) -> Double {
+        if connectMirroring {
+            guard state == .playing else { return position }
+            let elapsed = now.timeIntervalSince(connectMirrorPositionAt)
+            guard elapsed > 0 else { return connectMirrorPositionBase }
+            let next = connectMirrorPositionBase + elapsed * connectMirrorRate
+            return duration > 0 ? min(max(0, next), duration) : max(0, next)
+        }
         guard state == .playing else { return position }
         let elapsed = now.timeIntervalSince(positionSampledAt)
         guard elapsed > 0 else { return position }

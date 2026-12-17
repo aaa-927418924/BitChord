@@ -32,9 +32,6 @@ struct SongActionButtons: View {
             Button(SongRatingActions.likeTitle(vid)) {
                 Task { await SongRatingActions.toggleLike(videoId: vid, controller: controller, toast: toast) }
             }
-            Button(SongRatingActions.dislikeTitle(vid)) {
-                Task { await SongRatingActions.toggleDislike(videoId: vid, controller: controller, toast: toast) }
-            }
             Button("Add to Playlist…") {
                 appModel.playlistPicker = PlaylistPickerRequest(videoId: vid, title: entry.title)
             }
@@ -580,12 +577,17 @@ struct PlaylistPickerView: View {
     let request: PlaylistPickerRequest
     @Environment(\.dismiss) private var dismiss
     @State private var playlists: [UserPlaylistDTO] = []
+    @State private var hidden = HiddenPlaylistsStore.shared
     @State private var title = ""
     @State private var privacy = "PRIVATE"
     @State private var error: String?
     /// Several at once (upstream v1.8): tick the playlists, then Add.
     @State private var selected: Set<String> = []
     @State private var adding = false
+
+    private var visiblePlaylists: [UserPlaylistDTO] {
+        playlists.filter { !hidden.isHidden($0.playlistId) }
+    }
 
     var body: some View {
         NavigationStack {
@@ -610,7 +612,11 @@ struct PlaylistPickerView: View {
                     .disabled(title.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
                 Section("Your playlists") {
-                    ForEach(playlists) { list in
+                    if !playlists.isEmpty, visiblePlaylists.isEmpty {
+                        Text("All playlists are hidden")
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach(visiblePlaylists) { list in
                         Button {
                             if selected.contains(list.playlistId) {
                                 selected.remove(list.playlistId)

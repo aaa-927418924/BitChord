@@ -27,6 +27,7 @@ struct NowPlayingView: View {
     #endif
     @Environment(AuthController.self) var auth
     @Environment(ToastCenter.self) private var toast
+    @State var favorites = FavoriteSongsStore.shared
     // Upstream restores the last expanded-player surface and starts on MAIN
     // for a fresh install. Persisting this here also keeps rotation/reopening
     // from unexpectedly dropping a listener into lyrics.

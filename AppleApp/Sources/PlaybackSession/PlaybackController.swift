@@ -236,7 +236,7 @@ final class PlaybackController {
     /// Read-only, for the muted picture player (O9): the transport rate the
     /// engine is actually running at. The video side follows it; nothing writes
     /// through this.
-    var effectivePlaybackRate: Double { playbackRate }
+    var effectivePlaybackRate: Double { connectMirroring ? connectMirrorRate : playbackRate }
     /// The listener paused while the track was still loading: finish the load,
     /// then sit paused at its start instead of discarding it.
     var holdAfterLoad = false

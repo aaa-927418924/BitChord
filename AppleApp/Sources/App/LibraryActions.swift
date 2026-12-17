@@ -81,6 +81,27 @@ enum LibraryActions {
         }
     }
 
+    /// Adds one track and returns the new entry's setVideoId when YouTube names it.
+    static func addToPlaylistWithEntryId(
+        playlistId: String,
+        videoId: String
+    ) async -> (setVideoId: String?, failure: String?) {
+        await withCheckedContinuation { cont in
+            LibraryActionsBridge.shared.addToPlaylistWithEntryId(
+                playlistId: playlistId,
+                videoId: videoId,
+                callback: JsonCB { json, message in
+                    guard let json, let data = json.data(using: .utf8),
+                          let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                        cont.resume(returning: (nil, message ?? "YouTube didn’t add the track"))
+                        return
+                    }
+                    cont.resume(returning: (object["setVideoId"] as? String, nil))
+                }
+            )
+        }
+    }
+
     static func removeFromPlaylist(playlistId: String, setVideoId: String, videoId: String) async -> String? {
         await withCheckedContinuation { cont in
             LibraryActionsBridge.shared.removeFromPlaylist(playlistId: playlistId, setVideoId: setVideoId, videoId: videoId, callback: DoneCB { ok, msg in

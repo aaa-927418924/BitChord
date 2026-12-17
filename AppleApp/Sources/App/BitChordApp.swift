@@ -204,6 +204,9 @@ struct BitChordApp: App {
                         // playhead is written at save time, so this is about the
                         // track and the paused/running state.
                         PlaybackHandoff.shared.refresh(controller: controller)
+                        #if os(iOS)
+                        ConnectService.shared.prepareForBackground()
+                        #endif
                         if PlatformSettings.shared.getBoolean(key: "stop_when_backgrounded", default: false) {
                             #if os(macOS)
                             // macOS can report the last-window close as a scene

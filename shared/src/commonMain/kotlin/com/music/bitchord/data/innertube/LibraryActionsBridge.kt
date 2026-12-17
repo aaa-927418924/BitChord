@@ -135,6 +135,22 @@ object LibraryActionsBridge {
         }
     }
 
+    fun addToPlaylistWithEntryId(playlistId: String, videoId: String, callback: JsonCallback) {
+        val generation = Innertube.sessionGeneration
+        scope.launch {
+            try {
+                Innertube.checkSession(generation)
+                val added = Innertube.addToPlaylist(playlistId, listOf(videoId))
+                Innertube.checkSession(generation)
+                val setVideoId = added[videoId]
+                val encoded = if (setVideoId == null) "null" else json.encodeToString(setVideoId)
+                callback.onResult("""{"setVideoId":$encoded}""", null)
+            } catch (e: Throwable) {
+                callback.onResult(null, e.message ?: e.toString())
+            }
+        }
+    }
+
     fun removeFromPlaylist(playlistId: String, setVideoId: String, videoId: String, callback: DoneCallback) {
         val generation = Innertube.sessionGeneration
         scope.launch {

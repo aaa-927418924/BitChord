@@ -22,6 +22,7 @@ extension NowPlayingView {
         let current = controller.current
         let scrolls = pane == .main
         let artistColor = Color.white.opacity(0.55)
+        let favorite = favorites.isFavorite(current?.videoId)
         return HStack(alignment: .center, spacing: 0) {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
@@ -50,21 +51,26 @@ extension NowPlayingView {
                     marquee: (scrolls, titleCrawls ? 3 : 0)
                 )
             }
-            .id(current?.id)
-            .transition(.opacity)
-            .animation(.easeInOut(duration: 0.3), value: current?.id)
             Spacer(minLength: 10)
-            if auth.signedIn, current?.videoId != nil {
+            if auth.signedIn, let videoId = current?.videoId {
                 GlassCircleButton(
-                    system: controller.isLiked ? "star.fill" : "star",
-                    selected: controller.isLiked,
-                    label: controller.isLiked ? "Remove from Liked" : "Like"
+                    system: favorite ? "star.fill" : "star",
+                    selected: favorite,
+                    label: favorite ? "Remove from Favorite Songs" : "Add to Favorite Songs"
                 ) {
                     Haptics.play(.tap)
-                    controller.toggleLike()
+                    Task {
+                        if let failure = await favorites.toggle(videoId: videoId) {
+                            toast.show(failure, kind: .failure)
+                        }
+                    }
                 }
-                .help(controller.isLiked ? "Remove from Liked Music" : "Like")
+                .disabled(favorites.isBusy(videoId))
+                .help(favorite ? "Remove from Favorite Songs" : "Add to Favorite Songs")
                 .padding(.trailing, 8)
+                .task(id: "\(auth.sessionEpoch)-\(auth.signedIn)") {
+                    if auth.signedIn { await favorites.refresh() }
+                }
             }
             #if os(iOS)
             ConnectDeviceMenu()

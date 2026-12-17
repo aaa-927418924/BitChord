@@ -859,6 +859,7 @@ object Innertube {
                 addJsonObject {
                     put("action", "ACTION_ADD_VIDEO")
                     put("addedVideoId", videoId)
+                    put("dedupeOption", "DEDUPE_OPTION_SKIP")
                 }
             }
         }
@@ -917,7 +918,7 @@ object Innertube {
     ) {
         editPlaylist(playlistId) {
             addJsonObject {
-                put("action", "ACTION_MOVE_VIDEO_AFTER")
+                put("action", "ACTION_MOVE_VIDEO_BEFORE")
                 put("setVideoId", setVideoId)
                 if (!successorSetVideoId.isNullOrBlank()) {
                     put("movedSetVideoIdSuccessor", successorSetVideoId)
