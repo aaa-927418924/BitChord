@@ -105,10 +105,10 @@ extension PlaybackController {
             racingLossless = QualityUpgrade.isRacing(entry.id)
             scrobbleArmed = false
             scrobbleSent = false
-            PlaybackTrackerBridge.shared.onTrackChanged(positionSeconds: Int64(outgoingPosition))
+            historyStopped(at: outgoingPosition)
             if let id = historyVideoID {
                 QueueBuilderBridge.shared.rememberPlayed(videoId: id)
-                PlaybackTrackerBridge.shared.onPlaying(videoId: id)
+                historyStarted(videoId: id)
             }
             publishPresence()
             nowPlaying.update(
@@ -142,7 +142,7 @@ extension PlaybackController {
         if !source.isEmpty, let loaded = loadedSourcePath, loaded != source { return }
         if resumeAfterFailedDownload(source: source.isEmpty ? loadedSourcePath : source) { return }
         if historyVideoID != nil {
-            PlaybackTrackerBridge.shared.onPlaybackFinished(positionSeconds: Int64(position))
+            historyFinished()
         }
         if sleepAfterTrack {
             sleepAfterTrack = false

@@ -75,7 +75,7 @@ extension PlaybackController {
             scrobbleSent = false
             if let id = historyVideoID {
                 QueueBuilderBridge.shared.rememberPlayed(videoId: id)
-                PlaybackTrackerBridge.shared.onPlaying(videoId: id)
+                historyStarted(videoId: id)
             }
             publishPresence()
             ScrobbleBridge.shared.nowPlaying(

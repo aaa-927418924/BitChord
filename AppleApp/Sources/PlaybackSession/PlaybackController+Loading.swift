@@ -106,7 +106,7 @@ extension PlaybackController {
         // Rapid Next taps must not start four speculative resolver walks ahead
         // of the track the listener is actually waiting for.
         if wasAudible && !requiresFreshResolution {
-            PlaybackTrackerBridge.shared.onTrackChanged(positionSeconds: Int64(outgoingPosition))
+            historyStopped(at: outgoingPosition)
         }
         let engine = self.engine
         let loadSubmissionGate = self.loadSubmissionGate

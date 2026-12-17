@@ -24,15 +24,43 @@ extension PlaybackController {
         }
     }
 
+    /// Position relative to the start of this online history stretch.
+    var historyReportSeconds: Double {
+        max(0, position - (historyAnchor ?? 0))
+    }
+
+    func historyStarted(videoId: String) {
+        guard NetworkQuality.shared.connected else { return }
+        historyOffline = false
+        historyAnchor = nil
+        PlaybackTrackerBridge.shared.onPlaying(videoId: videoId)
+    }
+
+    func historyStopped(at position: Double? = nil) {
+        let pos = position ?? self.position
+        let seconds = Int64(max(0, pos - (historyAnchor ?? 0)))
+        historyAnchor = nil
+        guard NetworkQuality.shared.connected else { return }
+        PlaybackTrackerBridge.shared.onTrackChanged(positionSeconds: seconds)
+    }
+
+    func historyFinished() {
+        let seconds = Int64(historyReportSeconds)
+        historyAnchor = nil
+        guard NetworkQuality.shared.connected else { return }
+        PlaybackTrackerBridge.shared.onPlaybackFinished(positionSeconds: seconds)
+    }
+
     func tickHistory() {
-        guard let id = historyVideoID else { return }
+        guard NetworkQuality.shared.connected, let id = historyVideoID else { return }
         PlaybackTrackerBridge.shared.onProgress(
             videoId: id,
-            positionSeconds: Int64(position)
+            positionSeconds: Int64(historyReportSeconds)
         )
     }
 
     func tickScrobble() {
+        guard NetworkQuality.shared.connected else { return }
         guard let current, duration > 0 else { return }
         let minDur = Double(PlatformSettings.shared.getInt(key: "scrobble_min_duration", default: 30))
         let pct = Double(PlatformSettings.shared.getFloat(key: "scrobble_delay_percent", default: 0.5))
@@ -51,6 +79,10 @@ extension PlaybackController {
     }
 
     func tickListening() {
+        guard NetworkQuality.shared.connected else {
+            ListeningStore.shared.suspendSampling()
+            return
+        }
         guard let current else { return }
         ListeningStore.shared.onSample(
             id: current.id, title: current.title, artist: current.artist,

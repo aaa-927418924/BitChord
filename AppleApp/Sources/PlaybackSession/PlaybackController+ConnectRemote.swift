@@ -36,7 +36,6 @@ protocol ConnectRemoteControlling: AnyObject {
     func setVolume(_ volume: Double)
     func cycleRepeat()
     func toggleShuffle()
-    func leaveRemoteIfIdle() -> Bool
 }
 
 extension PlaybackController {
@@ -173,10 +172,6 @@ extension PlaybackController {
     }
 
     func tickConnectMirror() {
-        guard connectMirroring else { return }
-        if let remote = connectRemote, remote.leaveRemoteIfIdle() {
-            return
-        }
         guard connectMirroring else { return }
         if connectMirrorPlaying {
             let elapsed = Date().timeIntervalSince(connectMirrorPositionAt)

@@ -487,6 +487,10 @@ final class PlaybackController {
     @ObservationIgnored var connectMirrorRate = 1.0
     @ObservationIgnored var connectMirrorPlaying = false
     @ObservationIgnored var connectMirrorTimer: Timer?
+    @ObservationIgnored var historyOffline = false
+    /// Position when the current online history stretch began; after an offline
+    /// stretch, reported positions are relative to it so offline time is never added.
+    @ObservationIgnored var historyAnchor: Double?
     var pendingAutomixPlan: TransitionPlanRec?
     var upgradeFor: String?
     @ObservationIgnored var qualityUpgradeTask: Task<Void, Never>?
@@ -783,6 +787,17 @@ final class PlaybackController {
             Task { @MainActor in
                 guard let self else { return }
                 if self.connectMirroring { return }
+                if !NetworkQuality.shared.connected {
+                    ListeningStore.shared.suspendSampling()
+                    if !self.historyOffline {
+                        self.historyOffline = true
+                        let base = self.historyAnchor ?? 0
+                        let seconds = Int64(max(0, self.position - base))
+                        self.historyAnchor = nil
+                        // Clears the reporter's active play even without a network.
+                        PlaybackTrackerBridge.shared.onTrackChanged(positionSeconds: seconds)
+                    }
+                }
                 for event in drainTechnicalEvents() { self.debugLog.record(event) }
                 self.pollWidgetCommands()
                 self.pollStreamRecovery()
@@ -796,6 +811,13 @@ final class PlaybackController {
                 self.position = self.playbackPosition
                 self.positionSampledAt = Date()
                 self.nowPlaying.update(position: self.position)
+                if self.historyOffline, let id = self.historyVideoID {
+                    // Back online mid-play: start a fresh history segment here.
+                    // Positions reported to YouTube are rebased to this moment.
+                    self.historyOffline = false
+                    self.historyAnchor = self.position
+                    PlaybackTrackerBridge.shared.onPlaying(videoId: id)
+                }
                 if let sample = self.pendingPlaybackLatency,
                    sample.entryID == self.current?.id,
                    let resolvedAt = sample.resolvedAt,

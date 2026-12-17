@@ -325,6 +325,17 @@ final class ListeningStore {
         persist()
     }
 
+    /// Offline playback is not counted. Clearing the sampling session means
+    /// coming back online starts counting from that moment, never backfilling
+    /// the time spent offline.
+    func suspendSampling() {
+        guard currentId != nil || lastSampleAt != nil || playedThisTrack != 0 || playCounted else { return }
+        currentId = nil
+        lastSampleAt = nil
+        playedThisTrack = 0
+        playCounted = false
+    }
+
     func persist() {
         #if DEBUG
         if Self.persistenceDisabled { return }

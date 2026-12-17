@@ -204,9 +204,6 @@ final class ConnectService {
     @ObservationIgnored private var remoteState: ConnectState?
     @ObservationIgnored private var remoteQueue: ConnectQueue?
     @ObservationIgnored private var remoteQueues: [String: ConnectQueue] = [:]
-    @ObservationIgnored private var remoteIdleSince: Date?
-    /// After this long with the active device paused, the next local play stays local.
-    static let remoteIdleTimeout: TimeInterval = 30 * 60
 
     private init() {
         enabled = ConnectStore.enabled
@@ -218,7 +215,6 @@ final class ConnectService {
             platform: ConnectStore.platform,
             form: ConnectStore.form
         )]
-        activeTargetId = ConnectStore.deviceId
     }
 
     // MARK: - Lifecycle
@@ -236,7 +232,6 @@ final class ConnectService {
     /// background. Restarting it on foreground gives Bonjour/TCP a fresh start.
     func resumeAfterForeground() {
         guard enabled else { return }
-        _ = leaveRemoteIfIdle()
         restartListener()
     }
 
@@ -466,7 +461,7 @@ final class ConnectService {
             id: ConnectStore.deviceId, name: name,
             platform: ConnectStore.platform, form: ConnectStore.form
         )]
-        activeTargetId = ConnectStore.deviceId
+        activeTargetId = nil
         let open = Array(connections.values)
         connections.removeAll()
         sessions.removeAll()
@@ -692,7 +687,7 @@ final class ConnectService {
                     id: ConnectStore.deviceId, name: name,
                     platform: ConnectStore.platform, form: ConnectStore.form
                 )]
-                activeTargetId = ConnectStore.deviceId
+                activeTargetId = nil
             }
         }
         if hubSession === session {
@@ -724,7 +719,10 @@ final class ConnectService {
             if let devices = message.devices {
                 hubSession = session
                 targets = devices.targets
-                activeTargetId = devices.activeId ?? ConnectStore.deviceId
+                activeTargetId = devices.activeId
+                if devices.activeId == nil, controller?.isConnectMirroring == true {
+                    exitRemoteMirror(restoreLocal: true)
+                }
             }
         case "release":
             if controller?.isConnectMirroring != true {
@@ -1052,11 +1050,6 @@ extension ConnectService: ConnectRemoteControlling {
         if state.active {
             remotePeerId = sourceId
             remoteState = state
-            if state.playing || state.buffering {
-                remoteIdleSince = nil
-            } else if remoteIdleSince == nil {
-                remoteIdleSince = Date()
-            }
             activeTargetId = sourceId
             controller?.enterConnectMirror(
                 sourceId: sourceId,
@@ -1086,7 +1079,6 @@ extension ConnectService: ConnectRemoteControlling {
         remotePeerId = nil
         remoteState = nil
         remoteQueue = nil
-        remoteIdleSince = nil
         controller?.leaveConnectMirror(restoreLocal: restoreLocal)
     }
 
@@ -1164,13 +1156,5 @@ extension ConnectService: ConnectRemoteControlling {
     func toggleShuffle() {
         let current = remoteState?.shuffle ?? controller?.shuffleEnabled ?? false
         sendControl(ConnectJSON.control(action: "shuffle", shuffle: !current))
-    }
-
-    func leaveRemoteIfIdle() -> Bool {
-        guard let controller, controller.isConnectMirroring else { return false }
-        guard let since = remoteIdleSince,
-              Date().timeIntervalSince(since) >= Self.remoteIdleTimeout else { return false }
-        exitRemoteMirror(restoreLocal: true)
-        return true
     }
 }

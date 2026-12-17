@@ -329,7 +329,7 @@ extension PlaybackController {
             return true
         }
         let headers = sourceHeadersByPath.removeValue(forKey: info.source) ?? [:]
-        PlaybackTrackerBridge.shared.onTrackChanged(positionSeconds: Int64(position))
+        historyStopped(at: position)
         loadDidSucceed(entry: entry, index: target, info: info, startAt: 0, headers: headers)
         VideoPlayback.shared.transportClockChanged()
         return true
@@ -408,8 +408,8 @@ extension PlaybackController {
         guard engineLoadedId == current?.id, engineLoadedId != nil else { return }
         if seconds <= 0.1, position > Self.backRestartsAfter, isPlaying,
            let id = historyVideoID {
-            PlaybackTrackerBridge.shared.onTrackChanged(positionSeconds: Int64(position))
-            PlaybackTrackerBridge.shared.onPlaying(videoId: id)
+            historyStopped(at: position)
+            historyStarted(videoId: id)
         }
         if let dolbyRenderer { dolbyRenderer.seek(seconds) } else { engine.seek(seconds: seconds) }
         nowPlaying.update(position: seconds)
