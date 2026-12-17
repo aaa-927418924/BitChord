@@ -217,6 +217,7 @@ extension PlaybackController {
         let settledAt = 15.0
         let deadline = Date().addingTimeInterval(20)
         while Date() < deadline {
+            if MusicUnderstandingAnalyzer.isBackgrounded { return }
             let position = engine.positionSeconds()
             if position >= settledAt { return }
             if outgoingDuration > 0, outgoingDuration - position < transitionSeconds + 60 { return }
@@ -413,6 +414,7 @@ extension PlaybackController {
                         self.adoptAutomixPlan(safetyPlan)
                     }
                 }
+                if MusicUnderstandingAnalyzer.isBackgrounded { return }
                 if automix {
                     NSLog(
                         "[BitChord] automix queued %@%@ with an immediate %.1fs overlap",

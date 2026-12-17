@@ -143,15 +143,25 @@ pub(super) fn render_available(state: &mut MixerState, ring: &mut Producer<f32>)
 
         // Gapless fallback: current ended with an incoming already armed, or
         // a pending next that never got a fade window (unknown duration).
+        // A zero-fade transition stays Arming until the rendered playhead
+        // reaches the exact end; resampler latency can leave it just short, so
+        // the end of the voice must hand off rather than wait out ARM_TIMEOUT.
         let current_finished = state
             .current
             .as_ref()
             .is_some_and(|c| c.finished && c.pending_dev_cursor >= c.pending_dev.len());
-        if current_finished && state.transition.is_none() {
+        let transition_arming = state
+            .transition
+            .as_ref()
+            .is_some_and(|t| t.phase == Phase::Arming && !t.handed_off);
+        if current_finished && (state.transition.is_none() || transition_arming) {
             if state.incoming.is_some() {
+                log::info!("current finished while transition armed; handing off now");
                 state.promote_incoming();
             } else if state.pending_next.is_some() {
                 state.promote_pending();
+            } else if transition_arming {
+                state.transition = None;
             }
         }
 

@@ -503,7 +503,7 @@ impl PlayerEngine {
             release_output_exclusive();
         }
 
-        let result = control.rebuild(true);
+        let result = control.rebuild(false);
         if result.is_err() && try_bit_perfect {
             // A route can advertise a rate yet reject the requested integer
             // client format. Reopen the ordinary stream and keep playback.

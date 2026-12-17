@@ -107,4 +107,46 @@ extension PlaybackController {
         guard !connectMirroring else { return }
         if isPlaying || isBuffering { pausePlayback() }
     }
+
+    /// Stop non-essential heavy work when iOS backgrounds an active audio
+    /// session. Next-track prefetch still resolves and arms the safety
+    /// transition so playback continues across the boundary, but whole-track
+    /// analysis, speech alignment and speculative network work stop here.
+    func suspendBackgroundWork() {
+        sequencingTask?.cancel()
+        sequencingTask = nil
+        sequencingGeneration &+= 1
+        lyricsAlignmentTask?.cancel()
+        lyricsAlignmentTask = nil
+        lyricsAligning = false
+        qualityUpgradeTask?.cancel()
+        qualityUpgradeTask = nil
+        upgradeFor = nil
+        for task in regionTasks.values { task.cancel() }
+        regionTasks = [:]
+        preparedRegionSources = []
+        loudnessMeasurementTask?.cancel()
+        loudnessMeasurementTask = nil
+        urlPrefetchTask?.cancel()
+        urlPrefetchTask = nil
+        urlPrefetchFingerprint = nil
+        MemoryRelief.soon(after: 0.2)
+    }
+
+    /// Restart work that was deferred while the app was in the background.
+    func resumeForegroundWork() {
+        guard let current else { return }
+        if !lyrics.isEmpty {
+            alignFetchedLyricsIfNeeded(lyrics, for: current, requestGeneration: lyricsRequestGeneration)
+        }
+        if let source = loadedSourcePath {
+            prepareRegions(
+                source: source,
+                videoId: resolvedVideoIds[source] ?? DownloadStore.shared.provenance(for: source)
+            )
+        }
+        scheduleLoudnessMeasurement()
+        if automixSequencingEnabled { scheduleSequencing() }
+        refreshUpcomingURLPrefetch()
+    }
 }

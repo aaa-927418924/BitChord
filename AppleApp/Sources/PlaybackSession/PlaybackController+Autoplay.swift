@@ -38,7 +38,8 @@ extension PlaybackController {
     func scheduleSequencing() {
         sequencingTask?.cancel()
         sequencingGeneration &+= 1
-        guard !connectMirroring, automixSequencingEnabled, let current else { return }
+        guard !connectMirroring, !MusicUnderstandingAnalyzer.isBackgrounded,
+              automixSequencingEnabled, let current else { return }
         let generation = sequencingGeneration
         let snapshot = queue
         let index = playingIndex

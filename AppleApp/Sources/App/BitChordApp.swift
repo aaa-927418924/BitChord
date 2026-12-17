@@ -192,6 +192,13 @@ struct BitChordApp: App {
                 .onChange(of: scenePhase) { old, phase in
                     appModel.scenePhase = phase
                     LoadingMonitor.shared.setActive(phase == .active)
+                    if phase == .inactive {
+                        // Locking the phone / Control Center sends .inactive
+                        // before .background. Stop accelerator work at that
+                        // edge so an in-flight Core ML session cannot submit
+                        // after the app is backgrounded and abort the process.
+                        MusicUnderstandingAnalyzer.noteBackground()
+                    }
                     if phase == .background {
                         // No GPU work back here: a Music Understanding inference
                         // caught mid-flight aborts with
@@ -199,6 +206,9 @@ struct BitChordApp: App {
                         // errors. The analyzer suspends the rest of the stretch
                         // and serves Automix from its disk cache instead.
                         MusicUnderstandingAnalyzer.noteBackground()
+                        #if os(iOS)
+                        controller.suspendBackgroundWork()
+                        #endif
                         controller.persistSession()
                         // Keep the offer current as the app goes away. The
                         // playhead is written at save time, so this is about the
@@ -222,6 +232,9 @@ struct BitChordApp: App {
                         MusicUnderstandingAnalyzer.noteForeground()
                         controller.reactivateAudioSessionAfterForeground()
                         if old != .active {
+                            #if os(iOS)
+                            controller.resumeForegroundWork()
+                            #endif
                             ConnectService.shared.resumeAfterForeground()
                         }
                     }

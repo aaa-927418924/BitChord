@@ -626,7 +626,7 @@ extension PlaybackController {
     /// Warm short-lived stream URLs for the upcoming queue window. This does
     /// not request media bytes; the opening range remains coupled to playback.
     func warmUpcoming(around index: Int, generation: UInt64) {
-        guard !connectMirroring else { return }
+        guard !connectMirroring, !MusicUnderstandingAnalyzer.isBackgrounded else { return }
         guard state == .playing || state == .buffering || state == .paused else { return }
         guard NetworkQuality.shared.connected, repeatMode != .one else {
             urlPrefetchTask?.cancel(); urlPrefetchFingerprint = nil

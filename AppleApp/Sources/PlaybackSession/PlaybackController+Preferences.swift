@@ -60,6 +60,7 @@ extension PlaybackController {
     }
 
     func prepareRegions(source: String, videoId: String?) {
+        guard !MusicUnderstandingAnalyzer.isBackgrounded else { return }
         guard !preparedRegionSources.contains(source), regionTasks[source] == nil else { return }
         let generation = playGeneration, revision = queueNextRevision
         let trim = automixEnabled || PlatformSettings.shared.getBoolean(key: "trim_edge_silence", default: false)
@@ -87,6 +88,7 @@ extension PlaybackController {
 
     func scheduleLoudnessMeasurement() {
         loudnessMeasurementTask?.cancel()
+        guard !MusicUnderstandingAnalyzer.isBackgrounded else { return }
         guard soundMode == "ENHANCED", loudnessMode != "OFF", let path = loadedSourcePath,
               !path.hasPrefix("http:"), !path.hasPrefix("https:") else { return }
         let engine = self.engine

@@ -1098,3 +1098,116 @@ fn retiring_the_stretch_drains_rather_than_drops() {
         "the stage should be gone after the drain"
     );
 }
+
+/// A gapless next voice held in the transition slot must hand off when the
+/// outgoing decoder reaches EOF, even when a resampler leaves the emitted
+/// position a few milliseconds short of the nominal end. Waiting for the
+/// exact position used to hit the 12-second arm timeout, leaving an ~8-second
+/// silence after the last track finished.
+#[test]
+fn resampled_gapless_queue_hands_off_at_eos_not_arm_timeout() {
+    let dir = std::env::temp_dir().join(format!("bitchord-gapless-resampled-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let a = dir.join("a.wav");
+    let b = dir.join("b.wav");
+    test_wav(&a, 2.5, 440.0);
+    test_wav(&b, 2.5, 660.0);
+
+    let events = std::sync::Arc::new(RecordedEvents::default());
+    let (tx, rx) = crossbeam_channel::unbounded::<Command>();
+    let (consumer_side, mut consumer) = rtrb::RingBuffer::<f32>::new(48_000 * 2 * 2);
+    let buffered = std::sync::Arc::new(AtomicU64::new(0));
+    let position = std::sync::Arc::new(AtomicU64::new(0));
+    let duration = std::sync::Arc::new(AtomicU64::new(0));
+    let shutdown = std::sync::Arc::new(AtomicBool::new(false));
+
+    let handle = std::thread::spawn({
+        let events = events.clone();
+        let buffered = buffered.clone();
+        let position = position.clone();
+        let duration = duration.clone();
+        let shutdown = shutdown.clone();
+        move || {
+            run_mixer(
+                rx,
+                consumer_side,
+                buffered,
+                position,
+                duration,
+                48_000,
+                events,
+                shutdown,
+                std::sync::Arc::new(AtomicBool::new(false)),
+                std::sync::Arc::new(AtomicBool::new(false)),
+                std::sync::Arc::new(Mutex::new(NerdSnapshot::default())),
+            )
+        }
+    });
+
+    tx.send(Command::Load {
+        request: TrackSource {
+            source: a.display().to_string(),
+            title: "A".into(),
+            artist: String::new(),
+            start_seconds: 0.0,
+            plan: TransitionPlan::default(),
+            headers: std::collections::HashMap::new(),
+            claimed_kbps: 0,
+            loudness_db: None,
+            duration_seconds: 0.0,
+        },
+        reply: crossbeam_channel::bounded(1).0,
+    })
+    .unwrap();
+    tx.send(Command::QueueNext {
+        request: TrackSource {
+            source: b.display().to_string(),
+            title: "B".into(),
+            artist: String::new(),
+            start_seconds: 0.0,
+            plan: TransitionPlan::default(),
+            headers: std::collections::HashMap::new(),
+            claimed_kbps: 0,
+            loudness_db: None,
+            duration_seconds: 0.0,
+        },
+    })
+    .unwrap();
+
+    let started = std::time::Instant::now();
+    let deadline = started + std::time::Duration::from_secs(6);
+    loop {
+        while let Ok(_) = consumer.pop() {
+            let mut current = buffered.load(Ordering::Relaxed);
+            while current > 0 {
+                match buffered.compare_exchange_weak(
+                    current,
+                    current - 1,
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                ) {
+                    Ok(_) => break,
+                    Err(v) => current = v,
+                }
+            }
+        }
+        let handoffs = events.handoffs.lock().unwrap();
+        if !handoffs.is_empty() {
+            assert_eq!(handoffs.as_slice(), ["B".to_string()].as_slice());
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(5),
+                "gapless handoff waited for the arm timeout instead of end-of-stream"
+            );
+            break;
+        }
+        drop(handoffs);
+        if std::time::Instant::now() > deadline {
+            panic!("gapless handoff did not fire promptly at end of stream");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+
+    shutdown.store(true, Ordering::Relaxed);
+    let _ = handle.join();
+    let _ = std::fs::remove_dir_all(dir);
+}

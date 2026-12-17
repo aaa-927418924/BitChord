@@ -69,6 +69,7 @@ extension PlaybackController {
 
     func lookForBetterCopy(_ entry: QueueEntry, codec: String, kbps: UInt32) {
         guard NetworkQuality.shared.connected else { return }
+        guard !MusicUnderstandingAnalyzer.isBackgrounded else { return }
         guard !entry.isLocal, entry.source.hasPrefix("yt:") else { return }
         let mediaId = entry.id
         // A pinned track is held off the automatic search on purpose: the

@@ -357,38 +357,50 @@ impl MixerState {
     /// Starts the fade the moment the audible tail has shrunk to it — or, for
     /// gapless (zero window), at the exact end.
     pub(super) fn consider_start_fade(&mut self) {
-        let Some(t) = &self.transition else {
-            return;
+        let (phase, timed_out, start_s) = {
+            let Some(t) = &self.transition else {
+                return;
+            };
+            let Some(current) = &self.current else {
+                return;
+            };
+            if self.incoming.is_none() {
+                return;
+            }
+            let end_s = self.outgoing_end_s(&t.plan, current);
+            (
+                t.phase,
+                Instant::now() > t.arm_deadline,
+                (end_s - t.fade_frames as f64 / self.device_rate as f64).max(0.0),
+            )
         };
-        if t.phase != Phase::Arming {
+        if phase != Phase::Arming {
             return;
         }
-        let Some(current) = &self.current else {
-            return;
-        };
-        let Some(_incoming) = &self.incoming else {
-            return;
-        };
-        if Instant::now() > t.arm_deadline {
-            // Incoming never became ready; queue moves on plainly.
-            log::warn!("arm timeout; dropping transition");
-            self.incoming = None;
-            self.transition = None;
+        if timed_out {
+            // The armed voice is already primed. Starting the fade/handoff is
+            // always better than dropping it into silence and waiting for a
+            // natural-end callback to reload the next track.
+            if self.incoming.is_some() {
+                log::warn!("arm timeout; starting transition at current position");
+                self.start_fade();
+            } else {
+                log::warn!("arm timeout; no incoming voice to start");
+                self.transition = None;
+            }
             return;
         }
-        let fade_s = t.fade_frames as f64 / self.device_rate as f64;
         // The blend starts when the *rendered* playhead crosses the plan, not
         // when the audible tail estimate does. The audible figure adds the ring
         // backlog, which moves with how full the device buffer is, so the same
         // plan started on a different beat every time. The next sample this
         // voice will emit is the one that has to land on the downbeat, and it
         // is checked once per chunk, so the error is at most 512 frames.
-        let start_s = {
-            let end_s = self.outgoing_end_s(&t.plan, current);
-            if !end_s.is_finite() {
-                return;
-            }
-            (end_s - fade_s).max(0.0)
+        if !start_s.is_finite() {
+            return;
+        }
+        let Some(current) = &self.current else {
+            return;
         };
         if current.emitted_position_seconds() + 1e-4 < start_s {
             return;

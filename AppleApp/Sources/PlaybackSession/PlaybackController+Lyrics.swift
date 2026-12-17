@@ -151,7 +151,7 @@ extension PlaybackController {
         for entry: QueueEntry,
         requestGeneration: UInt64
     ) {
-        guard !connectMirroring else { return }
+        guard !connectMirroring, !MusicUnderstandingAnalyzer.isBackgrounded else { return }
         guard lines.contains(where: { !$0.isGap && $0.words.isEmpty }),
               let source = loadedSourcePath,
               !source.isEmpty
