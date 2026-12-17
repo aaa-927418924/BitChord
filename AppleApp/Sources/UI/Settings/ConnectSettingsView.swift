@@ -1,4 +1,7 @@
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 /// Settings → Connect to Computer: the phone half of BitChord Connect.
 /// Whether computers on this network can reach this device, what it is called,
@@ -6,6 +9,7 @@ import SwiftUI
 struct ConnectSettingsView: View {
     @State private var connect = ConnectService.shared
     @State private var nameDraft = ConnectService.shared.name
+    @State private var previousIdleTimerDisabled = false
 
     var body: some View {
         Form {
@@ -100,9 +104,19 @@ struct ConnectSettingsView: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
-        .onAppear { nameDraft = connect.name }
+        .onAppear {
+            nameDraft = connect.name
+            connect.ensureStarted()
+            #if os(iOS)
+            previousIdleTimerDisabled = UIApplication.shared.isIdleTimerDisabled
+            UIApplication.shared.isIdleTimerDisabled = true
+            #endif
+        }
         .onChange(of: connect.name) { _, newName in nameDraft = newName }
         .onDisappear {
+            #if os(iOS)
+            UIApplication.shared.isIdleTimerDisabled = previousIdleTimerDisabled
+            #endif
             if nameDraft.trimmingCharacters(in: .whitespacesAndNewlines) != connect.name {
                 connect.rename(nameDraft)
             }

@@ -189,7 +189,7 @@ struct BitChordApp: App {
                         if !token.isEmpty { DiscordGateway.shared.connect(token: token) }
                     }
                 }
-                .onChange(of: scenePhase) { _, phase in
+                .onChange(of: scenePhase) { old, phase in
                     appModel.scenePhase = phase
                     LoadingMonitor.shared.setActive(phase == .active)
                     if phase == .background {
@@ -218,6 +218,9 @@ struct BitChordApp: App {
                     } else if phase == .active {
                         MusicUnderstandingAnalyzer.noteForeground()
                         controller.reactivateAudioSessionAfterForeground()
+                        if old != .active {
+                            ConnectService.shared.resumeAfterForeground()
+                        }
                     }
                 }
                 #if os(macOS)

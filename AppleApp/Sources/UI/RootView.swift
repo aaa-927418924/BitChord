@@ -72,10 +72,7 @@ struct RootView: View {
     @State private var updateDetails: AppReleaseUpdate?
 
     var body: some View {
-        ZStack {
-            AppBackgroundView()
-            shell
-        }
+        shell
         .environment(\.rowSelection, rowSelection)
         .task {
             connect.start(controller: controller, toast: toast)
@@ -292,7 +289,10 @@ struct RootView: View {
     }
 
     private var pairingRequestPresented: Binding<ConnectPairingRequest?> {
-        Binding(
+        // Read the observable property while the body evaluates so a new
+        // pairing request invalidates RootView and presents the sheet.
+        _ = connect.pairingRequest
+        return Binding(
             get: { connect.pairingRequest },
             set: { request in
                 if request == nil { connect.declinePairing() }

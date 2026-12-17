@@ -191,6 +191,9 @@ final class ConnectService {
     @ObservationIgnored private var lastReplaySentAt = Date.distantPast
     @ObservationIgnored private var windowStart = 0
     @ObservationIgnored private var listenerAttempt = 0
+    @ObservationIgnored private var listenerUseAnyPort = false
+    @ObservationIgnored private var listenerReady = false
+    @ObservationIgnored private var listenerRetryTask: Task<Void, Never>?
     @ObservationIgnored private let networkQueue = DispatchQueue(label: "app.bitchord.connect")
 
     private init() {
@@ -206,6 +209,22 @@ final class ConnectService {
         self.toast = toast
         if enabled && !listening {
             startListener()
+        }
+    }
+
+    /// The listener may have been suspended by iOS while the app was in the
+    /// background. Restarting it on foreground gives Bonjour/TCP a fresh start.
+    func resumeAfterForeground() {
+        guard enabled else { return }
+        restartListener()
+    }
+
+    /// Called when the Connect settings screen appears. Starts a listener if
+    /// none is running, or retries one that is still waiting for the network.
+    func ensureStarted() {
+        guard enabled else { return }
+        if !listening || listener == nil || (!listenerReady && listenerRetryTask == nil) {
+            restartListener()
         }
     }
 
@@ -289,6 +308,22 @@ final class ConnectService {
 
     // MARK: - Bonjour + WebSocket listener
 
+    private func restartListener() {
+        listenerRetryTask?.cancel()
+        listenerRetryTask = nil
+        listener?.stateUpdateHandler = nil
+        listener?.newConnectionHandler = nil
+        listener?.cancel()
+        listener = nil
+        listening = false
+        listenerReady = false
+        listenerAttempt = 0
+        listenerUseAnyPort = false
+        if enabled {
+            startListener()
+        }
+    }
+
     private func startListener() {
         guard !listening else { return }
         unavailableReason = nil
@@ -304,7 +339,7 @@ final class ConnectService {
         parameters.defaultProtocolStack.applicationProtocols.insert(websocket, at: 0)
         do {
             let listener: NWListener
-            if listenerAttempt == 0, let port = NWEndpoint.Port(rawValue: ConnectProtocol.defaultPort) {
+            if !listenerUseAnyPort, let port = NWEndpoint.Port(rawValue: ConnectProtocol.defaultPort) {
                 listener = try NWListener(using: parameters, on: port)
             } else {
                 listener = try NWListener(using: parameters, on: .any)
@@ -321,7 +356,28 @@ final class ConnectService {
             listener.start(queue: networkQueue)
         } catch {
             listening = false
+            listenerReady = false
             unavailableReason = error.localizedDescription
+            scheduleListenerRetry()
+        }
+    }
+
+    private func scheduleListenerRetry() {
+        listenerRetryTask?.cancel()
+        listenerAttempt += 1
+        if listenerAttempt > 2 {
+            listenerAttempt = 0
+            listenerUseAnyPort = false
+            return
+        }
+        // Retry the advertised default port once after a short delay; only
+        // then fall back to an ephemeral port.
+        listenerUseAnyPort = listenerAttempt >= 2
+        listenerRetryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled, let self, self.enabled, !self.listening else { return }
+            self.listenerRetryTask = nil
+            self.startListener()
         }
     }
 
@@ -329,33 +385,46 @@ final class ConnectService {
         switch state {
         case .ready:
             listening = true
+            listenerReady = true
             listeningPort = listener?.port?.rawValue
             unavailableReason = nil
             listenerAttempt = 0
+        case .waiting(let error):
+            listening = true
+            listenerReady = false
+            listeningPort = nil
+            unavailableReason = error.localizedDescription
         case .failed(let error):
+            listener?.stateUpdateHandler = nil
+            listener?.newConnectionHandler = nil
             listener?.cancel()
             listener = nil
             listening = false
-            if listenerAttempt == 0 {
-                listenerAttempt = 1
-                startListener()
-            } else {
-                listenerAttempt = 0
-                unavailableReason = error.localizedDescription
-            }
+            listenerReady = false
+            listeningPort = nil
+            unavailableReason = error.localizedDescription
+            scheduleListenerRetry()
+        case .cancelled:
+            listening = false
+            listenerReady = false
+            listeningPort = nil
         default:
             break
         }
     }
 
     private func stopListener() {
+        listenerRetryTask?.cancel()
+        listenerRetryTask = nil
         listening = false
+        listenerReady = false
         listeningPort = nil
         listener?.stateUpdateHandler = nil
         listener?.newConnectionHandler = nil
         listener?.cancel()
         listener = nil
         listenerAttempt = 0
+        listenerUseAnyPort = false
         pendingPairing?.timeoutTask?.cancel()
         pendingPairing = nil
         pairingRequest = nil

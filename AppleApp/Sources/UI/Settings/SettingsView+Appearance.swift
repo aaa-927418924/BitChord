@@ -24,21 +24,6 @@ extension SettingsView {
             }
             .padding(.vertical, 4)
         }
-        rows.row("Custom Background", "background", "image", "photo", "picture", "wallpaper", "backdrop") {
-            PushLink {
-                CustomBackgroundSettingsView()
-            } label: {
-                SettingsLine(
-                    glyph: .theme,
-                    title: "Custom Background",
-                    subtitle: AppBackgroundStore.shared.hasImage
-                        ? "Showing your picture behind the app"
-                        : "Show your own picture behind the app"
-                ) {
-                    EmptyView()
-                }
-            }
-        }
         rows.row("Reduce Animation", "reduce motion", "animation", "gradient", "drift") {
             SettingsToggleLine(
                 glyph: .reduceMotion,
