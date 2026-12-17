@@ -138,7 +138,7 @@ extension PlaybackController {
     /// Restart work that was deferred while the app was in the background.
     func resumeForegroundWork() {
         guard let current else { return }
-        if !lyrics.isEmpty {
+        if !lyrics.isEmpty, lyricsAlignmentTask == nil, !lyricsAligning {
             alignFetchedLyricsIfNeeded(lyrics, for: current, requestGeneration: lyricsRequestGeneration)
         }
         if let source = loadedSourcePath {
