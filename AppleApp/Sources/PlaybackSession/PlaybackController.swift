@@ -225,7 +225,7 @@ final class PlaybackController {
     /// The one writer of the output gain outside the duck ramp, so a slider move,
     /// a Dolby load or a cancelled sleep fade cannot put the output back to full
     /// while another app holds the primary audio slot.
-    private func applyOutputGain() {
+    func applyOutputGain() {
         duckTask?.cancel()
         let gain = targetOutputGain
         engine.setVolume(gain: gain)
@@ -479,6 +479,7 @@ final class PlaybackController {
     // ---- BitChord Connect remote mirror (PlaybackController+ConnectRemote.swift) ----
     @ObservationIgnored weak var connectRemote: (any ConnectRemoteControlling)?
     @ObservationIgnored var connectMirroring = false
+    var isConnectMirroring: Bool { connectMirroring }
     @ObservationIgnored var connectMirrorApplying = false
     @ObservationIgnored var connectMirrorSaved: ConnectMirrorSnapshot?
     @ObservationIgnored var connectMirrorPositionBase = 0.0

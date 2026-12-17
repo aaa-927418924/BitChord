@@ -131,7 +131,7 @@ extension PlaybackController {
         connectMirrorPlaying = remoteState.playing && !remoteState.buffering
         connectMirrorPositionBase = positionSec
         connectMirrorPositionAt = Date()
-        connectMirrorRate = Double(remoteState.rate ?? 1)
+        connectMirrorRate = Double(remoteState.rate)
         self.state = remoteState.buffering ? .buffering : remoteState.playing ? .playing : .paused
         volume = Double(min(1, max(0, remoteState.volume)))
         repeatMode = remoteState.repeatMode == "one" ? .one : .all
