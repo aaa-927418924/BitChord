@@ -154,15 +154,24 @@ enum SidebarArtwork {
 final class SidebarSelectionGuard: NSObject, UITabBarControllerDelegate {
     static let shared = SidebarSelectionGuard()
     static let sectionTitle = String(localized: "Playlists")
+    static let librarySectionTitle = String(localized: "Library")
+    static let libraryPlaylistsRowTitle = String(localized: "Playlists")
 
     weak var original: UITabBarControllerDelegate?
     var onPlaylist: (Int) -> Void = { _ in }
+    /// The Library > Playlists row was chosen (including a re-tap while a
+    /// playlist is already open): return that tab to its list.
+    var onPlaylistsRow: (() -> Void)?
 
     func tabBarController(_ tabBarController: UITabBarController, shouldSelectTab tab: UITab) -> Bool {
         if let section = tab.parent, section.title == Self.sectionTitle,
            let index = section.children.firstIndex(where: { $0 === tab }) {
             onPlaylist(index)
             return false
+        }
+        if let section = tab.parent, section.title == Self.librarySectionTitle,
+           tab.title == Self.libraryPlaylistsRowTitle {
+            onPlaylistsRow?()
         }
         return original?.tabBarController?(tabBarController, shouldSelectTab: tab) ?? true
     }

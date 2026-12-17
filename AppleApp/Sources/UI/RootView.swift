@@ -95,7 +95,13 @@ struct RootView: View {
         #endif
         .onChange(of: appModel.requestedTab) { _, requested in
             guard let requested else { return }
-            selection = resolvedTab(requested).rawValue
+            let resolved = resolvedTab(requested)
+            #if os(iOS)
+            if resolved == .libraryPlaylists {
+                pageHistories.navigator(RootPage.tab(.libraryPlaylists)).path = []
+            }
+            #endif
+            selection = resolved.rawValue
             #if os(macOS)
             macSide = MacSide(tab: requested)
             #endif
@@ -383,7 +389,7 @@ struct RootView: View {
 
     /// The tabs that are pages of the Library rather than tabs of their own.
     private static func isLibrarySection(_ tab: AppModel.Tab) -> Bool {
-        tab.rawValue >= AppModel.Tab.libraryYouTube.rawValue
+        tab != .replay && tab.rawValue >= AppModel.Tab.libraryYouTube.rawValue
     }
 
     /// One of the library's sections, as the iPad's sidebar opens it.
@@ -391,6 +397,7 @@ struct RootView: View {
     private func librarySection(_ section: AppModel.Tab) -> some View {
         Group {
             switch section {
+            case .libraryYouTube: LibraryView(lockedSection: .youtube, showsReplayHero: false)
             case .libraryPlaylists: LibraryView(lockedSection: .playlists)
             case .librarySongs: LibraryView(lockedSection: .songs)
             case .libraryAlbums: LibraryView(lockedSection: .albums)
@@ -706,6 +713,11 @@ struct RootView: View {
                         .historyStack(pageHistories.navigator(RootPage.tab(.search)))
                         .modifier(iPadPlaybackChrome())
                 }
+                Tab("Replay", systemImage: "chart.bar.fill", value: RootPage.tab(.replay)) {
+                    ReplayView(embedded: true)
+                        .historyStack(pageHistories.navigator(RootPage.tab(.replay)))
+                        .modifier(iPadPlaybackChrome())
+                }
                 // The listener's own playlists, each by its own artwork, as the
                 // Mac's sidebar has them. Sidebar rows only: each opens inside
                 // Library > Playlists.
@@ -728,6 +740,11 @@ struct RootView: View {
                         }
                         .customizationID("bitchord.sidebar.playlist.\(playlist.playlistId)")
                         .tabPlacement(.sidebarOnly)
+                        .contextMenu {
+                            Button("Hide Playlist", systemImage: "eye.slash", role: .destructive) {
+                                hiddenPlaylists.hide(playlist.playlistId, title: playlist.title)
+                            }
+                        }
                     }
                 }
                 .customizationID("bitchord.sidebar.playlists")
@@ -753,6 +770,9 @@ struct RootView: View {
             SidebarSelectionGuard.shared.onPlaylist = { index in
                 let visible = visibleSidebarPlaylists
                 if visible.indices.contains(index) { openSidebarPlaylist(visible[index].playlistId) }
+            }
+            SidebarSelectionGuard.shared.onPlaylistsRow = {
+                pageHistories.navigator(RootPage.tab(.libraryPlaylists)).path = []
             }
         }
         .tabViewSidebarBottomBar { IPadSidebarFooter() }
@@ -785,6 +805,9 @@ struct RootView: View {
                 if sizeClass == .regular, newTab == .library {
                     selection = iPadLibraryTab
                     return
+                }
+                if sizeClass == .regular, newTab == .libraryPlaylists {
+                    pageHistories.navigator(RootPage.tab(.libraryPlaylists)).path = []
                 }
                 Self.noteSearchRetap(newTab, current: resolvedTab(AppModel.Tab(rawValue: selection) ?? .home), appModel: appModel)
                 selection = newTab.rawValue
@@ -839,7 +862,8 @@ struct RootView: View {
             return tab
         }
         // The phone has one Library page; a section chosen on the iPad (or by a
-        // deep link) lands there.
+        // deep link) lands there. The iPad-only Replay tab does not exist here.
+        if tab == .replay { return .home }
         return Self.isLibrarySection(tab) ? .library : tab
         #endif
     }
@@ -872,6 +896,7 @@ enum MacSide: Hashable {
         case .libraryHistory: self = .history
         case .libraryWebDav: self = .webdav
         case .search: self = .search
+        case .replay: self = .recent
         }
     }
 

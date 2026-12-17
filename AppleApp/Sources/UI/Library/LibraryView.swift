@@ -20,6 +20,9 @@ struct LibraryView: View {
     /// toolbar — nothing outer may add its own, or the two sets merge.
     var lockedSection: Section? = nil
     var hostsWindowControls: Bool = false
+    /// The iPad's Library > Recent hides the hero because Replay is its own
+    /// sidebar page there.
+    var showsReplayHero: Bool = true
 
     enum Section: String, CaseIterable, Identifiable {
         case youtube, songs, albums, artists, playlists, subscriptions, podcasts, ondevice, downloads, history, webdav
@@ -136,7 +139,7 @@ struct LibraryView: View {
     @ViewBuilder
     private func lockedContent(_ locked: Section) -> some View {
         switch locked {
-        case .youtube: YoutubeLibraryView()
+        case .youtube: YoutubeLibraryView(showsReplay: showsReplayHero)
         case .songs: UnifiedSongsView(title: locked.label, onPickFolder: { pickFolder() }, hostsWindowControls: hostsWindowControls)
         case .albums: UnifiedAlbumsView(title: locked.label, onPickFolder: { pickFolder() }, hostsWindowControls: hostsWindowControls)
         case .artists: UnifiedArtistsView(title: locked.label, onPickFolder: { pickFolder() }, hostsWindowControls: hostsWindowControls)

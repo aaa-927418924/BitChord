@@ -14,6 +14,9 @@ import UniformTypeIdentifiers
 /// destination (it owns its title and toolbar like every other locked
 /// section, since the hosting `LibraryView` adds no outer chrome).
 struct YoutubeLibraryView: View {
+    /// The iPad's sidebar has a dedicated Replay page, so its Recent page
+    /// leaves the Replay hero out. iPhone and Mac keep it here.
+    var showsReplay: Bool = true
     @Environment(AuthController.self) private var auth
     @Environment(AppModel.self) private var appModel
     @State private var shelves: [FeedShelf] = []
@@ -49,7 +52,9 @@ struct YoutubeLibraryView: View {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 28) {
-                        ReplayHeroSection { page in appModel.openReplay(at: page) }
+                        if showsReplay {
+                            ReplayHeroSection { appModel.openReplay() }
+                        }
                         ForEach(pinnedShelves(shelves)) { shelf in
                             VStack(alignment: .leading, spacing: 8) {
                                 HStack {

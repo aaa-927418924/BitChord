@@ -139,6 +139,9 @@ struct ReplayModel {
 }
 
 struct ReplayView: View {
+    /// True when hosted as the iPad sidebar's Replay page rather than as a
+    /// sheet: no own NavigationStack and no Close button.
+    var embedded = false
     @Environment(PlaybackController.self) private var controller
     @Environment(AppModel.self) private var appModel
     @Environment(AuthController.self) private var auth
@@ -148,53 +151,71 @@ struct ReplayView: View {
     @State private var shareItem: ReplayShareItem?
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if model.summary.isEmpty {
-                    EmptyStateView(
-                        icon: Image(.bchClock),
-                        title: "Your Replay is growing",
-                        subtitle: emptyCopy,
-                        buttonTitle: nil, action: nil
-                    )
-                } else {
-                    replayPage
-                }
-            }
-            .navigationTitle("Replay")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Close") { appModel.replayPresented = false }
-                }
-                if !model.summary.isEmpty {
-                    ToolbarItem(placement: .primaryAction) {
-                        Button("Share", systemImage: "square.and.arrow.up") {
-                            shareItem = ReplayShareItem(model: model, page: nil)
-                        }
-                    }
-                }
-            }
-            .onAppear {
-                reload()
-                // A library hero card asked for its chart: consumed one-shot
-                // so reopening Replay later starts at the main page again.
-                if let page = appModel.replayInitialPage {
-                    appModel.replayInitialPage = nil
-                    storyPage = page
-                }
-            }
-            .onChange(of: period) { _, _ in reload() }
-            .onReceive(NotificationCenter.default.publisher(for: .listeningStoreDidChange)) { _ in reload() }
-            .modifier(ReplayStoriesPresentation(
-                storyPage: $storyPage,
-                shareItem: $shareItem,
-                model: model
-            ))
-            .sheet(item: $shareItem) { item in
-                ReplayShareSheet(item: item)
+        Group {
+            if embedded {
+                content
+            } else {
+                NavigationStack { content }
             }
         }
         .environment(\.colorScheme, .dark)
+    }
+
+    private var content: some View {
+        Group {
+            if model.summary.isEmpty {
+                EmptyStateView(
+                    icon: Image(.bchClock),
+                    title: "Your Replay is growing",
+                    subtitle: emptyCopy,
+                    buttonTitle: nil, action: nil
+                )
+            } else {
+                replayPage
+            }
+        }
+        .navigationTitle("Replay")
+        .toolbar {
+            if !embedded {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") { appModel.replayPresented = false }
+                }
+            }
+            #if os(iOS)
+            if embedded {
+                TopBarLeadingItems()
+                ToolbarItem(placement: .topBarTrailing) {
+                    TopBarAccountButton()
+                }
+            }
+            #endif
+            if !model.summary.isEmpty {
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Share", systemImage: "square.and.arrow.up") {
+                        shareItem = ReplayShareItem(model: model, page: nil)
+                    }
+                }
+            }
+        }
+        .onAppear {
+            reload()
+            // A library hero card asked for its chart: consumed one-shot
+            // so reopening Replay later starts at the main page again.
+            if let page = appModel.replayInitialPage {
+                appModel.replayInitialPage = nil
+                storyPage = page
+            }
+        }
+        .onChange(of: period) { _, _ in reload() }
+        .onReceive(NotificationCenter.default.publisher(for: .listeningStoreDidChange)) { _ in reload() }
+        .modifier(ReplayStoriesPresentation(
+            storyPage: $storyPage,
+            shareItem: $shareItem,
+            model: model
+        ))
+        .sheet(item: $shareItem) { item in
+            ReplayShareSheet(item: item)
+        }
     }
 
     private var emptyCopy: LocalizedStringKey {
@@ -600,14 +621,14 @@ struct ReplayCreditCardView: View {
 /// the intro story, like upstream's empty-state banner). The holder names
 /// the account, like the cardholder line upstream.
 struct ReplayHeroSection: View {
-    var onOpen: (ReplayStoryPage) -> Void
+    var onOpen: () -> Void
     @Environment(AuthController.self) private var auth
     @State private var model = ReplayModel.load(period: .thisYear, holder: "You")
 
     var body: some View {
         Group {
             if model.summary.isEmpty {
-                ReplayBanner { onOpen(.intro) }
+                ReplayBanner { onOpen() }
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(spacing: 12) {
@@ -617,7 +638,7 @@ struct ReplayHeroSection: View {
                                 holder: model.holder,
                                 memberSince: model.memberSince
                             ) {
-                                onOpen(card.page)
+                                onOpen()
                             }
                             .frame(width: 300)
                         }

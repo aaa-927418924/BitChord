@@ -449,8 +449,14 @@ struct BrowseActionButtons: View {
                     appModel.pinLimitAlert = true
                 }
             }
-            Button("Hide Playlist", systemImage: "eye.slash", role: .destructive) {
-                HiddenPlaylistsStore.shared.hide(browseId, title: card.title)
+            if HiddenPlaylistsStore.shared.isHidden(browseId) {
+                Button("Show Playlist", systemImage: "eye") {
+                    HiddenPlaylistsStore.shared.restore(browseId)
+                }
+            } else {
+                Button("Hide Playlist", systemImage: "eye.slash", role: .destructive) {
+                    HiddenPlaylistsStore.shared.hide(browseId, title: card.title)
+                }
             }
         }
         if auth.signedIn {

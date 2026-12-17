@@ -103,6 +103,9 @@ struct SavedShelfView: View {
 struct SavedPlaylistsView: View {
     var title = "Playlists"
     var hostsWindowControls: Bool = false
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
     @Environment(AuthController.self) private var auth
     @Environment(AppModel.self) private var appModel
     @State private var shelves: [FeedShelf] = []
@@ -120,15 +123,33 @@ struct SavedPlaylistsView: View {
     @State private var local = LocalLibrary.shared
     @State private var m3uPlaylists: [LocalM3uPlaylist] = []
     @State private var hiddenPlaylists = HiddenPlaylistsStore.shared
+    @State private var showHidden = false
+
+    private var isPadLayout: Bool {
+        #if os(iOS)
+        horizontalSizeClass == .regular
+        #else
+        false
+        #endif
+    }
 
     private var items: [ShelfCard] {
         libraryShelf(titled: "playlists", in: shelves)?.items ?? []
     }
 
+    private func isHidden(_ card: ShelfCard) -> Bool {
+        guard let id = card.browseId, !id.isEmpty else { return false }
+        return hiddenPlaylists.isHidden(id)
+    }
+
+    private var hiddenCount: Int {
+        items.filter(isHidden).count
+    }
+
     private var visibleItems: [ShelfCard] {
         items.filter { card in
-            guard let id = card.browseId, !id.isEmpty else { return true }
-            return !hiddenPlaylists.isHidden(id)
+            if isPadLayout, showHidden { return true }
+            return !isHidden(card)
         }
     }
 
@@ -157,6 +178,33 @@ struct SavedPlaylistsView: View {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 24) {
+                        if isPadLayout, hiddenCount > 0 || showHidden {
+                            HStack {
+                                Spacer(minLength: 0)
+                                Button {
+                                    showHidden.toggle()
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        Image(systemName: showHidden ? "eye" : "eye.slash")
+                                        Text(showHidden ? "Showing hidden" : "Show hidden")
+                                        if hiddenCount > 0 {
+                                            Text("\(hiddenCount)")
+                                                .font(.footnote.weight(.semibold).monospacedDigit())
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(.quaternary, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                        }
+                                    }
+                                    .font(.callout.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 7)
+                                    .background(.ultraThinMaterial, in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(showHidden ? "Showing hidden playlists" : "Show hidden playlists")
+                            }
+                        }
                         if auth.signedIn {
                             LazyVGrid(columns: [GridItem(.adaptive(minimum: 150, maximum: 180), spacing: 16)], spacing: 20) {
                                 NewPlaylistTile {
@@ -164,12 +212,13 @@ struct SavedPlaylistsView: View {
                                 }
                                 ForEach(visibleItems) { card in
                                     ShelfCardView(card: card)
+                                        .opacity(isPadLayout && showHidden && isHidden(card) ? 0.45 : 1)
                                 }
                             }
                         } else {
                             signedOutPrompt
                         }
-                        if !hiddenEntries.isEmpty {
+                        if !isPadLayout, !hiddenEntries.isEmpty {
                             hiddenPlaylistsSection
                         }
                         if !devicePlaylists.isEmpty || !m3uPlaylists.isEmpty {
