@@ -24,8 +24,12 @@ extension PlaybackController {
         boundedContext: Bool = false,
         continuationToken: String? = nil
     ) {
-        noteLocalIntent()
         guard entries.indices.contains(index) else { return }
+        if let remote = connectRemote, remote.active,
+           remote.play(entries, at: index, shuffleRequested: shuffleRequested) {
+            return
+        }
+        noteLocalIntent()
         let entry = entries[index]
         if boundedContext, current?.id == entry.id, playbackContextID == contextID,
            !shuffleStart, shuffleRequested == nil || shuffleRequested == shuffleEnabled,
@@ -147,6 +151,7 @@ extension PlaybackController {
     /// Keeps a detail-page context rolling forward without putting the entire
     /// fetched catalogue page into the active playback queue.
     func maintainContextWindow() {
+        guard !connectMirroring else { return }
         guard !contextWindowInstalling, contextWindowGeneration > 0,
               playbackContextID != nil, !playbackContextEntries.isEmpty else { return }
         trimPlayedContextPrefix()
@@ -366,6 +371,7 @@ extension PlaybackController {
     var outputHealth: OutputHealthRec { engine.outputHealth() }
 
     func persistSession() {
+        guard !connectMirroring else { return }
         guard !queue.isEmpty, queue.indices.contains(playingIndex) else { return }
         PlatformSettings.shared.putString(key: "last_playback_context", value: playbackContext ?? "")
         var tracks = queue

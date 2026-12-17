@@ -13,6 +13,7 @@ import AppKit
 // Engine callbacks: state, handoffs, track ends, durations and errors.
 extension PlaybackController {
     func handleState(_ newState: PlaybackState) {
+        guard !connectMirroring else { return }
         guard dolbyRenderer == nil else { return }
         // A load callback can arrive from the outgoing voice after the listener
         // has already selected another track. Its load result is discarded by
@@ -47,6 +48,7 @@ extension PlaybackController {
     }
 
     func handleHandoff(_ info: TrackInfoRec) {
+        guard !connectMirroring else { return }
         // The engine flipped to the incoming track. Trust-but-verify: the
         // mixer only arms what the gated queueNext asked for, but a manual
         // skip promotes on reply and flips the index itself, so a handoff
@@ -126,6 +128,7 @@ extension PlaybackController {
     }
 
     func handleTrackEnded(_ reason: TrackEndReason, source: String) {
+        guard !connectMirroring else { return }
         guard state != .paused else { return }
         if reason == .error {
             _ = recoverInterruptedStream(source: source, explanation: "The audio decoder stopped; requesting a fresh stream at the same position.")
@@ -217,6 +220,7 @@ extension PlaybackController {
     }
 
     func handleDuration(_ seconds: Double) {
+        guard !connectMirroring else { return }
         duration = seconds
         publishSmartWindow()
         // The lyric lookup may have gone out before the container said how long
@@ -244,6 +248,7 @@ extension PlaybackController {
     }
 
     func handleError(_ message: String) {
+        guard !connectMirroring else { return }
         lastError = message
         if let id = current?.id, QualityUpgrade.forcedStream(id) != nil {
             QualityUpgrade.refuseUpgrades(id)

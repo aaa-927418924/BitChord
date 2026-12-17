@@ -13,6 +13,7 @@ import AppKit
 // Loading a queue entry into the engine, including Dolby Atmos.
 extension PlaybackController {
     func loadCurrent(_ index: Int, startAt: Double? = nil, freshResolution: Bool = false, reuseCurrentSource: Bool = false) {
+        guard !connectMirroring else { return }
         guard queue.indices.contains(index) else { return }
         startEngineIfNeeded()
         let engineStartupTask = self.engineStartupTask

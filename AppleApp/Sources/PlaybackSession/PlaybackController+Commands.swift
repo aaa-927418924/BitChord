@@ -84,6 +84,10 @@ extension PlaybackController {
     }
 
     func playQueueItem(at index: Int) {
+        if let remote = connectRemote, remote.active {
+            remote.playQueueItem(at: index)
+            return
+        }
         loadCurrent(index)
     }
 
@@ -128,6 +132,7 @@ extension PlaybackController {
     }
 
     func syncSkipMixEnabled() {
+        guard !connectMirroring else { return }
         let enabled = automixEnabled
             && automixOnSkipEnabled
             && !PartyStore.shared.inParty

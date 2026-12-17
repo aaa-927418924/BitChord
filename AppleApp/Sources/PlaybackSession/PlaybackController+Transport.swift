@@ -13,12 +13,14 @@ import AppKit
 // Transport: play/pause, next and previous, repeat, shuffle and seeking.
 extension PlaybackController {
     func audioInterruptionBegan() {
+        guard !connectMirroring else { return }
         guard isPlaying || isBuffering else { return }
         pausePlayback(releaseAudioSession: true)
         wasInterrupted = true
     }
 
     func audioInterruptionEnded(shouldResume: Bool) {
+        guard !connectMirroring else { return }
         let resumePending = wasInterrupted
         wasInterrupted = false
         guard resumePending, shouldResume, state == .paused else { return }
@@ -26,6 +28,10 @@ extension PlaybackController {
     }
 
     func togglePlayPause() {
+        if let remote = connectRemote, remote.active {
+            remote.togglePlay()
+            return
+        }
         // A manual Play supersedes interruption recovery. Otherwise the later
         // interruption-ended event can toggle already resumed audio back off.
         wasInterrupted = false
@@ -248,6 +254,10 @@ extension PlaybackController {
     }
 
     func next() {
+        if let remote = connectRemote, remote.active {
+            remote.next()
+            return
+        }
         advanceToNext(userInitiated: true)
     }
 
@@ -326,6 +336,10 @@ extension PlaybackController {
     }
 
     func previous() {
+        if let remote = connectRemote, remote.active {
+            remote.previous()
+            return
+        }
         noteLocalIntent()
         if position > Self.backRestartsAfter {
             seek(to: 0)
@@ -343,6 +357,10 @@ extension PlaybackController {
     }
 
     func cycleRepeat() {
+        if let remote = connectRemote, remote.active {
+            remote.cycleRepeat()
+            return
+        }
         let previous = Self.normalizedRepeat(repeatMode)
         let next: RepeatMode = previous == .one ? .all : .one
         repeatMode = next
@@ -351,6 +369,10 @@ extension PlaybackController {
     }
 
     func toggleShuffle() {
+        if let remote = connectRemote, remote.active {
+            remote.toggleShuffle()
+            return
+        }
         shuffleEnabled.toggle()
         applyListOrder()
     }
@@ -373,6 +395,10 @@ extension PlaybackController {
     }
 
     func seek(to requestedSeconds: Double) {
+        if let remote = connectRemote, remote.active {
+            remote.seek(to: requestedSeconds)
+            return
+        }
         guard requestedSeconds.isFinite else { return }
         var seconds = max(0, requestedSeconds)
         if duration > 0, duration.isFinite { seconds = min(seconds, duration) }

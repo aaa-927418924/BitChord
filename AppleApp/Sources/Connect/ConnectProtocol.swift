@@ -104,6 +104,66 @@ struct ConnectState: Equatable {
     var repeatMode: String = "all"
     var shuffle: Bool = false
     var rate: Float = 1
+    /// The device actually playing, when the desktop hub relays another phone.
+    var sourceId: String? = nil
+    var sourceName: String? = nil
+    var sourcePlatform: String? = nil
+    var sourceForm: String? = nil
+
+    init(
+        active: Bool,
+        playing: Bool,
+        buffering: Bool = false,
+        ended: Bool = false,
+        track: ConnectTrack? = nil,
+        positionMs: Int = 0,
+        durationMs: Int = 0,
+        volume: Float = 1,
+        repeatMode: String = "all",
+        shuffle: Bool = false,
+        rate: Float = 1,
+        sourceId: String? = nil,
+        sourceName: String? = nil,
+        sourcePlatform: String? = nil,
+        sourceForm: String? = nil
+    ) {
+        self.active = active
+        self.playing = playing
+        self.buffering = buffering
+        self.ended = ended
+        self.track = track
+        self.positionMs = positionMs
+        self.durationMs = durationMs
+        self.volume = volume
+        self.repeatMode = repeatMode
+        self.shuffle = shuffle
+        self.rate = rate
+        self.sourceId = sourceId
+        self.sourceName = sourceName
+        self.sourcePlatform = sourcePlatform
+        self.sourceForm = sourceForm
+    }
+
+    init?(json: Any?) {
+        guard let dict = json as? [String: Any] else { return nil }
+        self.init(
+            active: ConnectJSON.bool(dict["active"]) ?? false,
+            playing: ConnectJSON.bool(dict["playing"]) ?? false,
+            buffering: ConnectJSON.bool(dict["buffering"]) ?? false,
+            ended: ConnectJSON.bool(dict["ended"]) ?? false,
+            track: ConnectTrack(json: dict["track"]),
+            positionMs: ConnectJSON.int(dict["positionMs"]) ?? 0,
+            durationMs: ConnectJSON.int(dict["durationMs"]) ?? 0,
+            volume: ConnectJSON.float(dict["volume"]) ?? 1,
+            repeatMode: dict["repeat"] as? String ?? "all",
+            shuffle: ConnectJSON.bool(dict["shuffle"]) ?? false,
+            rate: ConnectJSON.float(dict["rate"]) ?? 1,
+            sourceId: dict["sourceId"] as? String,
+            sourceName: dict["sourceName"] as? String,
+            sourcePlatform: dict["sourcePlatform"] as? String,
+            sourceForm: dict["sourceForm"] as? String
+        )
+    }
 
     func wire() -> [String: Any] {
         var out: [String: Any] = [
@@ -120,6 +180,10 @@ struct ConnectState: Equatable {
             "rate": rate,
         ]
         if let track { out["track"] = track.wire() }
+        if let sourceId { out["sourceId"] = sourceId }
+        if let sourceName { out["sourceName"] = sourceName }
+        if let sourcePlatform { out["sourcePlatform"] = sourcePlatform }
+        if let sourceForm { out["sourceForm"] = sourceForm }
         return out
     }
 }
@@ -127,13 +191,53 @@ struct ConnectState: Equatable {
 struct ConnectQueue: Equatable {
     var tracks: [ConnectTrack]
     var index: Int
+    var sourceId: String? = nil
 
     func wire() -> [String: Any] {
-        [
+        var out: [String: Any] = [
             "t": "queue",
             "tracks": tracks.map { $0.wire() },
             "index": index,
         ]
+        if let sourceId { out["sourceId"] = sourceId }
+        return out
+    }
+}
+
+struct ConnectTarget: Identifiable, Equatable, Hashable {
+    let id: String
+    let name: String
+    let platform: String
+    let form: String
+
+    init(id: String, name: String, platform: String, form: String) {
+        self.id = id
+        self.name = name
+        self.platform = platform
+        self.form = form
+    }
+
+    init?(json: Any?) {
+        guard let dict = json as? [String: Any],
+              let id = dict["id"] as? String, !id.isEmpty,
+              let name = dict["name"] as? String else { return nil }
+        self.init(
+            id: id,
+            name: name,
+            platform: dict["platform"] as? String ?? "desktop",
+            form: dict["form"] as? String ?? "laptop"
+        )
+    }
+}
+
+struct ConnectDevices {
+    var targets: [ConnectTarget]
+    var activeId: String?
+
+    init?(json: Any?) {
+        guard let dict = json as? [String: Any], let list = dict["targets"] as? [Any] else { return nil }
+        targets = list.compactMap { ConnectTarget(json: $0) }
+        activeId = dict["activeId"] as? String
     }
 }
 
@@ -210,6 +314,13 @@ struct ConnectIncoming {
             shuffle: shuffle
         )
     }
+    var state: ConnectState? { ConnectState(json: raw) }
+    var queue: ConnectQueue? {
+        guard let tracks = tracks, let index = index else { return nil }
+        return ConnectQueue(tracks: tracks, index: index, sourceId: raw["sourceId"] as? String)
+    }
+    var devices: ConnectDevices? { ConnectDevices(json: raw) }
+    var targetId: String? { raw["targetId"] as? String }
     var control: ConnectControl? {
         guard let action else { return nil }
         return ConnectControl(
@@ -296,5 +407,48 @@ enum ConnectJSON {
 
     static func release(stop: Bool = true) -> [String: Any] {
         ["t": "release", "stop": stop]
+    }
+
+    static func select(targetId: String) -> [String: Any] {
+        ["t": "select", "targetId": targetId]
+    }
+
+    static func control(
+        action: String,
+        positionMs: Int? = nil,
+        id: String? = nil,
+        index: Int? = nil,
+        volume: Float? = nil,
+        repeatMode: String? = nil,
+        shuffle: Bool? = nil
+    ) -> [String: Any] {
+        var out: [String: Any] = ["t": "control", "action": action]
+        if let positionMs { out["positionMs"] = positionMs }
+        if let id { out["id"] = id }
+        if let index { out["index"] = index }
+        if let volume { out["volume"] = volume }
+        if let repeatMode { out["repeat"] = repeatMode }
+        if let shuffle { out["shuffle"] = shuffle }
+        return out
+    }
+
+    static func load(
+        tracks: [ConnectTrack],
+        index: Int,
+        positionMs: Int,
+        playing: Bool,
+        repeatMode: String? = nil,
+        shuffle: Bool? = nil
+    ) -> [String: Any] {
+        var out: [String: Any] = [
+            "t": "load",
+            "tracks": tracks.map { $0.wire() },
+            "index": index,
+            "positionMs": positionMs,
+            "playing": playing,
+        ]
+        if let repeatMode { out["repeat"] = repeatMode }
+        if let shuffle { out["shuffle"] = shuffle }
+        return out
     }
 }

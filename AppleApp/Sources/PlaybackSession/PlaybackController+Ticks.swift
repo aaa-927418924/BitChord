@@ -72,6 +72,7 @@ extension PlaybackController {
     }
 
     func pauseForBackground() {
+        guard !connectMirroring else { return }
         if isPlaying || isBuffering { pausePlayback() }
     }
 }

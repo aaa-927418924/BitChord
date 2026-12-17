@@ -177,6 +177,9 @@ final class ConnectService {
     private(set) var pairingRequest: ConnectPairingRequest?
     private(set) var listeningPort: UInt16?
     private(set) var unavailableReason: String?
+    /// The devices the hub offers in its picker, and which one is playing.
+    private(set) var targets: [ConnectTarget] = []
+    private(set) var activeTargetId: String?
 
     @ObservationIgnored private weak var controller: PlaybackController?
     @ObservationIgnored private weak var toast: ToastCenter?
@@ -195,11 +198,27 @@ final class ConnectService {
     @ObservationIgnored private var listenerReady = false
     @ObservationIgnored private var listenerRetryTask: Task<Void, Never>?
     @ObservationIgnored private let networkQueue = DispatchQueue(label: "app.bitchord.connect")
+    /// The desktop connection that relays the active device's state.
+    @ObservationIgnored private var hubSession: ConnectSession?
+    @ObservationIgnored private var remotePeerId: String?
+    @ObservationIgnored private var remoteState: ConnectState?
+    @ObservationIgnored private var remoteQueue: ConnectQueue?
+    @ObservationIgnored private var remoteQueues: [String: ConnectQueue] = [:]
+    @ObservationIgnored private var remoteIdleSince: Date?
+    /// After this long with the active device paused, the next local play stays local.
+    static let remoteIdleTimeout: TimeInterval = 30 * 60
 
     private init() {
         enabled = ConnectStore.enabled
         name = ConnectStore.defaultName
         pairedComputers = ConnectStore.paired()
+        targets = [ConnectTarget(
+            id: ConnectStore.deviceId,
+            name: ConnectStore.defaultName,
+            platform: ConnectStore.platform,
+            form: ConnectStore.form
+        )]
+        activeTargetId = ConnectStore.deviceId
     }
 
     // MARK: - Lifecycle
@@ -207,6 +226,7 @@ final class ConnectService {
     func start(controller: PlaybackController, toast: ToastCenter) {
         self.controller = controller
         self.toast = toast
+        controller.connectRemote = self
         if enabled && !listening {
             startListener()
         }
@@ -216,6 +236,7 @@ final class ConnectService {
     /// background. Restarting it on foreground gives Bonjour/TCP a fresh start.
     func resumeAfterForeground() {
         guard enabled else { return }
+        _ = leaveRemoteIfIdle()
         restartListener()
     }
 
@@ -242,6 +263,15 @@ final class ConnectService {
     func rename(_ newName: String) {
         ConnectStore.customName = newName
         name = ConnectStore.defaultName
+        let selfTarget = ConnectTarget(
+            id: ConnectStore.deviceId, name: name,
+            platform: ConnectStore.platform, form: ConnectStore.form
+        )
+        if let index = targets.firstIndex(where: { $0.id == ConnectStore.deviceId }) {
+            targets[index] = selfTarget
+        } else {
+            targets.insert(selfTarget, at: 0)
+        }
         for session in sessions.values {
             session.sendSealed(ConnectJSON.device(name: name))
         }
@@ -429,6 +459,14 @@ final class ConnectService {
         pendingPairing = nil
         pairingRequest = nil
         stopPublisher()
+        exitRemoteMirror(restoreLocal: true)
+        hubSession = nil
+        remoteQueues.removeAll()
+        targets = [ConnectTarget(
+            id: ConnectStore.deviceId, name: name,
+            platform: ConnectStore.platform, form: ConnectStore.form
+        )]
+        activeTargetId = ConnectStore.deviceId
         let open = Array(connections.values)
         connections.removeAll()
         sessions.removeAll()
@@ -624,6 +662,7 @@ final class ConnectService {
             existing.close("replaced")
         }
         sessions[client.id] = session
+        hubSession = session
         let displayName = ConnectStore.find(client.id)?.name ?? client.name
         peers.removeAll { $0.id == client.id }
         peers.append(ConnectPeer(id: client.id, name: displayName, platform: client.platform, form: client.form))
@@ -646,7 +685,18 @@ final class ConnectService {
             peers.removeAll { $0.id == id }
             if sessions.isEmpty {
                 stopPublisher()
+                exitRemoteMirror(restoreLocal: true)
+                hubSession = nil
+                remoteQueues.removeAll()
+                targets = [ConnectTarget(
+                    id: ConnectStore.deviceId, name: name,
+                    platform: ConnectStore.platform, form: ConnectStore.form
+                )]
+                activeTargetId = ConnectStore.deviceId
             }
+        }
+        if hubSession === session {
+            hubSession = sessions.values.first
         }
     }
 
@@ -662,11 +712,26 @@ final class ConnectService {
             if let load = message.load {
                 handleLoad(load, from: session)
             }
-        case "release":
-            if let controller, controller.isPlaying || controller.isBuffering {
-                controller.togglePlayPause()
+        case "state":
+            if let state = message.state {
+                handleRemoteState(state, from: session)
             }
-            publishSoon()
+        case "queue":
+            if let queue = message.queue {
+                handleRemoteQueue(queue, from: session)
+            }
+        case "devices":
+            if let devices = message.devices {
+                hubSession = session
+                targets = devices.targets
+                activeTargetId = devices.activeId ?? ConnectStore.deviceId
+            }
+        case "release":
+            if controller?.isConnectMirroring != true {
+                if let controller, controller.isPlaying || controller.isBuffering {
+                    controller.togglePlayPause()
+                }
+            }
         case "device":
             if let id = session.peerId, let newName = message.name, !newName.isEmpty {
                 ConnectStore.rename(id, name: newName)
@@ -694,7 +759,7 @@ final class ConnectService {
     }
 
     private func handleControl(_ control: ConnectControl, from session: ConnectSession) {
-        guard let controller else { return }
+        guard let controller, !controller.isConnectMirroring else { return }
         switch control.action {
         case "play":
             if !controller.isPlaying && !controller.isBuffering {
@@ -752,6 +817,10 @@ final class ConnectService {
 
     private func handleLoad(_ load: ConnectLoad, from session: ConnectSession) {
         guard let controller else { return }
+        if controller.isConnectMirroring {
+            exitRemoteMirror(restoreLocal: false)
+        }
+        hubSession = session
         let playable = load.tracks.filter { ConnectProtocol.isPortable($0.id) }
         guard !playable.isEmpty else {
             session.sendSealed(ConnectJSON.error(code: "unplayable"))
@@ -845,6 +914,7 @@ final class ConnectService {
 
     private func publish(force: Bool) {
         guard !sessions.isEmpty, let controller else { return }
+        guard !controller.isConnectMirroring else { return }
         let state = snapshotState(controller)
         let stateWire = state.wire()
         for session in sessions.values {
@@ -898,7 +968,11 @@ final class ConnectService {
             volume: Float(min(1, max(0, controller.volume))),
             repeatMode: repeatString(controller.repeatMode),
             shuffle: controller.shuffleEnabled,
-            rate: Float(controller.effectivePlaybackRate)
+            rate: Float(controller.effectivePlaybackRate),
+            sourceId: ConnectStore.deviceId,
+            sourceName: name,
+            sourcePlatform: ConnectStore.platform,
+            sourceForm: ConnectStore.form
         )
     }
 
@@ -907,7 +981,7 @@ final class ConnectService {
         let index = controller.playingIndex
         guard !queue.isEmpty, index >= 0, index < queue.count else {
             windowStart = 0
-            return ConnectQueue(tracks: [], index: 0)
+            return ConnectQueue(tracks: [], index: 0, sourceId: ConnectStore.deviceId)
         }
         let start = max(0, index - ConnectProtocol.queueBehind)
         let end = min(queue.count, index + ConnectProtocol.queueAhead + 1)
@@ -918,7 +992,7 @@ final class ConnectService {
             let entry = queue[position]
             tracks.append(track(for: entry, controller: position == index ? controller : nil))
         }
-        return ConnectQueue(tracks: tracks, index: index - start)
+        return ConnectQueue(tracks: tracks, index: index - start, sourceId: ConnectStore.deviceId)
     }
 
     private func track(for entry: QueueEntry, controller: PlaybackController? = nil) -> ConnectTrack {
@@ -952,5 +1026,151 @@ final class ConnectService {
 
     private func repeatString(_ mode: PlaybackController.RepeatMode) -> String {
         mode == .one ? "one" : "all"
+    }
+}
+
+// MARK: - Hub playback mirror and the device picker
+
+extension ConnectService: ConnectRemoteControlling {
+    /// This device is showing another device's playback rather than its own.
+    var active: Bool { controller?.isConnectMirroring == true }
+
+    /// Pick a device from the player's picker and let the desktop hub move
+    /// playback there (including back to this device).
+    func selectDevice(_ targetId: String) {
+        guard let session = hubSession ?? sessions.values.first else { return }
+        session.sendSealed(ConnectJSON.select(targetId: targetId))
+    }
+
+    func handleRemoteState(_ state: ConnectState, from session: ConnectSession) {
+        hubSession = session
+        let sourceId = state.sourceId ?? session.peerId ?? ""
+        guard !sourceId.isEmpty, sourceId != ConnectStore.deviceId else { return }
+        let sourceName = state.sourceName
+            ?? targets.first(where: { $0.id == sourceId })?.name
+            ?? session.peerName
+        if state.active {
+            remotePeerId = sourceId
+            remoteState = state
+            if state.playing || state.buffering {
+                remoteIdleSince = nil
+            } else if remoteIdleSince == nil {
+                remoteIdleSince = Date()
+            }
+            activeTargetId = sourceId
+            controller?.enterConnectMirror(
+                sourceId: sourceId,
+                sourceName: sourceName,
+                state: state,
+                queue: remoteQueues[sourceId]
+            )
+        } else if remotePeerId == sourceId {
+            exitRemoteMirror(restoreLocal: true)
+        }
+    }
+
+    func handleRemoteQueue(_ queue: ConnectQueue, from session: ConnectSession) {
+        hubSession = session
+        let sourceId = queue.sourceId ?? session.peerId ?? ""
+        guard !sourceId.isEmpty, sourceId != ConnectStore.deviceId else { return }
+        remoteQueues[sourceId] = queue
+        guard remotePeerId == sourceId, let state = remoteState else { return }
+        let sourceName = state.sourceName
+            ?? targets.first(where: { $0.id == sourceId })?.name
+            ?? session.peerName
+        remoteQueue = queue
+        controller?.enterConnectMirror(sourceId: sourceId, sourceName: sourceName, state: state, queue: queue)
+    }
+
+    func exitRemoteMirror(restoreLocal: Bool) {
+        remotePeerId = nil
+        remoteState = nil
+        remoteQueue = nil
+        remoteIdleSince = nil
+        controller?.leaveConnectMirror(restoreLocal: restoreLocal)
+    }
+
+    private func sendControl(_ wire: [String: Any]) {
+        (hubSession ?? sessions.values.first)?.sendSealed(wire)
+    }
+
+    func play(_ entries: [QueueEntry], at index: Int, shuffleRequested: Bool?) -> Bool {
+        guard let controller, controller.isConnectMirroring else { return false }
+        guard entries.indices.contains(index) else { return true }
+        let start = max(0, index - ConnectProtocol.queueBehind)
+        let end = min(entries.count, index + ConnectProtocol.queueAhead + 1)
+        let window = Array(entries[start..<end])
+        let wantedId = entries[index].id
+        var playable: [ConnectTrack] = []
+        var targetIndex = -1
+        for entry in window {
+            let track = self.track(for: entry)
+            guard ConnectProtocol.isPortable(track.id) else { continue }
+            if entry.id == wantedId { targetIndex = playable.count }
+            playable.append(track)
+        }
+        if playable.isEmpty || targetIndex < 0 {
+            exitRemoteMirror(restoreLocal: false)
+            return false
+        }
+        let shuffle = shuffleRequested ?? controller.shuffleEnabled
+        let message = ConnectJSON.load(
+            tracks: playable,
+            index: targetIndex,
+            positionMs: 0,
+            playing: true,
+            repeatMode: repeatString(controller.repeatMode),
+            shuffle: shuffle
+        )
+        guard let session = hubSession ?? sessions.values.first else { return true }
+        session.sendSealed(message)
+        return true
+    }
+
+    func togglePlay() {
+        guard let state = remoteState else { return }
+        sendControl(ConnectJSON.control(action: state.playing ? "pause" : "play"))
+    }
+
+    func next() {
+        sendControl(ConnectJSON.control(action: "next"))
+    }
+
+    func previous() {
+        sendControl(ConnectJSON.control(action: "previous"))
+    }
+
+    func seek(to seconds: Double) {
+        guard seconds.isFinite else { return }
+        sendControl(ConnectJSON.control(action: "seek", positionMs: Int((max(0, seconds) * 1000).rounded())))
+    }
+
+    func playQueueItem(at index: Int) {
+        guard let controller, controller.queue.indices.contains(index) else { return }
+        let entry = controller.queue[index]
+        sendControl(ConnectJSON.control(action: "jump", id: trackId(entry), index: index))
+    }
+
+    func setVolume(_ volume: Double) {
+        sendControl(ConnectJSON.control(action: "volume", volume: Float(min(1, max(0, volume)))))
+    }
+
+    func cycleRepeat() {
+        let current = remoteState?.repeatMode ?? repeatString(controller?.repeatMode ?? .all)
+        let next = current == "one" ? "all" : "one"
+        sendControl(ConnectJSON.control(action: "repeat", repeatMode: next))
+    }
+
+    func toggleShuffle() {
+        let current = remoteState?.shuffle ?? controller?.shuffleEnabled ?? false
+        sendControl(ConnectJSON.control(action: "shuffle", shuffle: !current))
+    }
+
+    func leaveRemoteIfIdle() -> Bool {
+        guard let controller, controller.isConnectMirroring else { return false }
+        guard let since = remoteIdleSince,
+              Date().timeIntervalSince(since) >= Self.remoteIdleTimeout else { return false }
+        exitRemoteMirror(restoreLocal: true)
+        return true
     }
 }

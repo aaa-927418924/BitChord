@@ -66,6 +66,10 @@ extension NowPlayingView {
                 .help(controller.isLiked ? "Remove from Liked Music" : "Like")
                 .padding(.trailing, 8)
             }
+            #if os(iOS)
+            ConnectDeviceMenu()
+                .padding(.trailing, 8)
+            #endif
             moreMenu
         }
         .padding(.horizontal, 24)

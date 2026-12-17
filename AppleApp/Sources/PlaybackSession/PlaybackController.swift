@@ -194,7 +194,14 @@ final class PlaybackController {
     /// Where the volume slider sits, 0…1 — a position, not an amplitude. See
     /// `outputGain(forVolume:)` for what the output is multiplied by.
     var volume: Double = 0.9 {
-        didSet { applyOutputGain() }
+        didSet {
+            if connectMirrorApplying { return }
+            if let remote = connectRemote, remote.active {
+                remote.setVolume(volume)
+                return
+            }
+            applyOutputGain()
+        }
     }
 
     /// The amplitude a slider position stands for.
@@ -469,6 +476,16 @@ final class PlaybackController {
     var diagnosticSnapshot: String { "engine=\(String(describing: engine.nerdStats()))\nroute=\(String(describing: engine.outputDevice()))\ntrim_edges=\(PlatformSettings.shared.getBoolean(key: "trim_edge_silence", default: false)) skip_non_music=\(PlatformSettings.shared.getBoolean(key: "skip_non_music", default: false))\noutput=\(String(describing: engine.outputHealth()))\nstate=\(state) automix=\(automixEnabled) volume=\(volume)" }
 
     let debugLog = PlaybackDebugLog.shared
+    // ---- BitChord Connect remote mirror (PlaybackController+ConnectRemote.swift) ----
+    @ObservationIgnored weak var connectRemote: (any ConnectRemoteControlling)?
+    @ObservationIgnored var connectMirroring = false
+    @ObservationIgnored var connectMirrorApplying = false
+    @ObservationIgnored var connectMirrorSaved: ConnectMirrorSnapshot?
+    @ObservationIgnored var connectMirrorPositionBase = 0.0
+    @ObservationIgnored var connectMirrorPositionAt = Date()
+    @ObservationIgnored var connectMirrorRate = 1.0
+    @ObservationIgnored var connectMirrorPlaying = false
+    @ObservationIgnored var connectMirrorTimer: Timer?
     var pendingAutomixPlan: TransitionPlanRec?
     var upgradeFor: String?
     @ObservationIgnored var qualityUpgradeTask: Task<Void, Never>?
@@ -764,6 +781,7 @@ final class PlaybackController {
         positionTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
+                if self.connectMirroring { return }
                 for event in drainTechnicalEvents() { self.debugLog.record(event) }
                 self.pollWidgetCommands()
                 self.pollStreamRecovery()
@@ -816,6 +834,7 @@ final class PlaybackController {
     /// deactivates its audio session. Reassert playback activation on return
     /// only when actively playing; do not hijack audio when paused or idle.
     func reactivateAudioSessionAfterForeground(reason: String = "foreground") {
+        guard !connectMirroring else { return }
         guard started, state == .playing else { return }
         let selection = playGeneration
         let intent = resumeGeneration
@@ -859,6 +878,7 @@ final class PlaybackController {
     ///    even if CoreAudio's own rebuild beat us to it.
     private var routeRecoveryGeneration: UInt64 = 0
     private func outputRouteChanged() {
+        guard !connectMirroring else { return }
         let route = AudioRouteState.shared
         let returnedFromBluetooth = route.previousKind.lowercased().contains("bluetooth") && route.carriesLossless
         routeRecoveryGeneration &+= 1
