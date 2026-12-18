@@ -22,13 +22,41 @@ enum ConnectStore {
     private static let deviceIdKey = "bitchord_connect_device_id"
     private static let enabledKey = "bitchord_connect_enabled"
     private static let customNameKey = "bitchord_connect_name"
+    private static let relayURLKey = "bitchord_connect_relay_url"
     private static let pairedAccount = "connect_paired"
+    private static let relayTokenAccount = "connect_relay_token"
 
     static var deviceId: String {
         if let stored = UserDefaults.standard.string(forKey: deviceIdKey), !stored.isEmpty { return stored }
         let id = ConnectCrypto.randomId()
         UserDefaults.standard.set(id, forKey: deviceIdKey)
         return id
+    }
+
+    static var relayURL: String? {
+        get {
+            guard let value = UserDefaults.standard.string(forKey: relayURLKey)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !value.isEmpty else { return nil }
+            return value
+        }
+        set {
+            let trimmed = newValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if trimmed.isEmpty {
+                UserDefaults.standard.removeObject(forKey: relayURLKey)
+            } else {
+                UserDefaults.standard.set(trimmed, forKey: relayURLKey)
+            }
+        }
+    }
+
+    static var relayToken: String? {
+        get {
+            guard let token = Keychain.get(relayTokenAccount), !token.isEmpty else { return nil }
+            return token
+        }
+        set {
+            _ = Keychain.put(relayTokenAccount, newValue)
+        }
     }
 
     static var enabled: Bool {

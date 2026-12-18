@@ -180,6 +180,11 @@ final class ConnectService {
     /// The devices the hub offers in its picker, and which one is playing.
     private(set) var targets: [ConnectTarget] = []
     private(set) var activeTargetId: String?
+    /// Relay mode: the configured server base URL, connection state and enrolled devices.
+    private(set) var relayURL: String?
+    private(set) var relayStatus: ConnectRelayStatus = .disabled
+    private(set) var relayError: String?
+    private(set) var relayDevices: [ConnectRelayDevice] = []
 
     @ObservationIgnored private weak var controller: PlaybackController?
     @ObservationIgnored private weak var toast: ToastCenter?
@@ -208,11 +213,23 @@ final class ConnectService {
     @ObservationIgnored private var pendingSelfSelection = false
     @ObservationIgnored private var selfSelectionTimeout: Task<Void, Never>?
     @ObservationIgnored private var mirrorRestoreTask: Task<Void, Never>?
+    @ObservationIgnored private var relayTask: URLSessionWebSocketTask?
+    @ObservationIgnored private var relaySession: URLSession?
+    @ObservationIgnored private var relayReceiveTask: Task<Void, Never>?
+    @ObservationIgnored private var relayReconnectTask: Task<Void, Never>?
+    @ObservationIgnored private var relayConnectTimeoutTask: Task<Void, Never>?
+    @ObservationIgnored private var relayReconnectAttempt = 0
+    @ObservationIgnored private var relayAuthBlocked = false
+    @ObservationIgnored private var relayPendingInvite: String?
+    @ObservationIgnored private var relayPresence = "foreground"
+    @ObservationIgnored private var relayActiveId: String?
 
     private init() {
         enabled = ConnectStore.enabled
         name = ConnectStore.defaultName
         pairedComputers = ConnectStore.paired()
+        relayURL = ConnectStore.relayURL
+        relayStatus = ConnectStore.relayURL == nil ? .disabled : (ConnectStore.enabled ? .connecting : .disabled)
         targets = [ConnectTarget(
             id: ConnectStore.deviceId,
             name: ConnectStore.defaultName,
@@ -221,22 +238,43 @@ final class ConnectService {
         )]
     }
 
+    var isRelayMode: Bool { relayURL != nil }
+
     // MARK: - Lifecycle
 
     func start(controller: PlaybackController, toast: ToastCenter) {
         self.controller = controller
         self.toast = toast
         controller.connectRemote = self
-        if enabled && !listening {
+        guard enabled else { return }
+        if isRelayMode {
+            startRelayConnection()
+        } else if !listening {
             startListener()
         }
     }
 
     /// The listener may have been suspended by iOS while the app was in the
     /// background. If a session survived, ask the hub for one immediate full
-    /// snapshot; otherwise give Bonjour/TCP a fresh start.
+    /// snapshot; otherwise give Bonjour/TCP a fresh start. Relay mode keeps
+    /// the socket alive while playing and reconnects on return.
     func resumeAfterForeground() {
         guard enabled else { return }
+        if isRelayMode {
+            relayPresence = "foreground"
+            if relayStatus == .connected {
+                sendRelay(ConnectJSON.presence(phase: "foreground"))
+                startPublisherIfNeeded()
+                publish(force: true)
+                sendReplaySync(to: [])
+                if controller?.isConnectMirroring == true || remotePeerId != nil {
+                    reconcileRelayActive(relayActiveId)
+                }
+            } else if !relayAuthBlocked && relayStatus != .needsSetup {
+                startRelayConnection()
+            }
+            return
+        }
         suspendedForBackground = false
         if let session = hubSession ?? sessions.values.first {
             mirrorRestoreTask?.cancel()
@@ -252,11 +290,17 @@ final class ConnectService {
         }
     }
 
-    /// Stop app-level sync while the phone is in the background. The connection
-    /// itself is left alone so a surviving socket can resync in one round trip
-    ///; the hub also stops sending state to this peer.
+    /// Stop app-level sync while the phone is in the background in legacy LAN
+    /// mode. Relay mode continues lightweight sync while music is playing so
+    /// other devices keep seeing track changes, play/pause and Replay.
     func prepareForBackground() {
         guard enabled else { return }
+        if isRelayMode {
+            relayPresence = "background"
+            sendRelay(ConnectJSON.presence(phase: "background"))
+            startPublisherIfNeeded()
+            return
+        }
         suspendedForBackground = true
         let message = ConnectJSON.sync(active: false)
         for session in sessions.values {
@@ -271,6 +315,12 @@ final class ConnectService {
     /// none is running, or retries one that is still waiting for the network.
     func ensureStarted() {
         guard enabled else { return }
+        if isRelayMode {
+            if relayTask == nil && relayReconnectTask == nil && relayStatus != .connected && !relayAuthBlocked {
+                startRelayConnection()
+            }
+            return
+        }
         if !listening || listener == nil || (!listenerReady && listenerRetryTask == nil) {
             restartListener()
         }
@@ -280,6 +330,23 @@ final class ConnectService {
         guard enabled != on else { return }
         ConnectStore.enabled = on
         enabled = on
+        if isRelayMode {
+            if on {
+                startRelayConnection()
+            } else {
+                stopRelayConnection(nextStatus: .disabled, stopPublishing: true)
+                targets = [ConnectTarget(
+                    id: ConnectStore.deviceId, name: name,
+                    platform: ConnectStore.platform, form: ConnectStore.form
+                )]
+                activeTargetId = nil
+                remoteQueues.removeAll()
+                if controller?.isConnectMirroring == true || remotePeerId != nil {
+                    exitRemoteMirror(restoreLocal: true)
+                }
+            }
+            return
+        }
         if on {
             startListener()
         } else {
@@ -299,8 +366,14 @@ final class ConnectService {
         } else {
             targets.insert(selfTarget, at: 0)
         }
+        if let index = relayDevices.firstIndex(where: { $0.id == ConnectStore.deviceId }) {
+            relayDevices[index].name = name
+        }
         for session in sessions.values {
             session.sendSealed(ConnectJSON.device(name: name))
+        }
+        if isRelayMode {
+            sendRelay(ConnectJSON.device(name: name))
         }
         if listening, let listener {
             listener.service = makeService()
@@ -308,6 +381,10 @@ final class ConnectService {
     }
 
     func forget(_ id: String) {
+        if isRelayMode {
+            sendRelay(ConnectJSON.revoke(deviceId: id))
+            return
+        }
         ConnectStore.forget(id)
         pairedComputers = ConnectStore.paired()
         sessions[id]?.close("forgotten")
@@ -506,6 +583,497 @@ final class ConnectService {
         peers.removeAll()
         for session in open {
             session.close("off")
+        }
+    }
+
+    // MARK: - Relay mode (Tailscale server)
+
+    /// Saves a validated relay URL and connects (or reconnects). Returns an
+    /// error message for the settings page when the address is invalid.
+    @discardableResult
+    func setRelayURL(_ raw: String) -> String? {
+        let address: ConnectRelayAddress
+        do {
+            address = try ConnectRelayAddressParser.parse(raw)
+        } catch {
+            return (error as? LocalizedError)?.errorDescription ?? "That doesn’t look like a server address."
+        }
+        let changed = address.base != relayURL
+        let wasRelay = relayURL != nil
+        if changed {
+            ConnectStore.relayToken = nil
+            relayDevices = []
+            relayActiveId = nil
+            remoteQueues.removeAll()
+            if controller?.isConnectMirroring == true || remotePeerId != nil {
+                exitRemoteMirror(restoreLocal: true)
+            }
+        }
+        ConnectStore.relayURL = address.base
+        relayURL = address.base
+        relayPendingInvite = nil
+        relayAuthBlocked = false
+        relayError = nil
+        if !wasRelay {
+            stopListener()
+        }
+        guard enabled else {
+            stopRelayConnection(nextStatus: .disabled, stopPublishing: true)
+            return nil
+        }
+        startRelayConnection()
+        return nil
+    }
+
+    func submitRelayInvite(_ raw: String) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        relayPendingInvite = trimmed
+        relayAuthBlocked = false
+        relayError = nil
+        guard enabled, isRelayMode else { return }
+        startRelayConnection()
+    }
+
+    func removeRelayServer() {
+        stopRelayConnection(nextStatus: .disabled, stopPublishing: true)
+        ConnectStore.relayURL = nil
+        ConnectStore.relayToken = nil
+        relayURL = nil
+        relayPendingInvite = nil
+        relayError = nil
+        relayDevices = []
+        relayActiveId = nil
+        targets = [ConnectTarget(
+            id: ConnectStore.deviceId, name: name,
+            platform: ConnectStore.platform, form: ConnectStore.form
+        )]
+        activeTargetId = nil
+        remoteQueues.removeAll()
+        if controller?.isConnectMirroring == true || remotePeerId != nil {
+            exitRemoteMirror(restoreLocal: true)
+        }
+        if enabled { startListener() }
+    }
+
+    /// Forget this device's relay token locally. A new setup code is required
+    /// to enroll it again; other devices keep their pairing.
+    func signOutRelay() {
+        guard isRelayMode else { return }
+        ConnectStore.relayToken = nil
+        stopRelayConnection(nextStatus: .needsSetup, stopPublishing: true)
+        relayAuthBlocked = true
+        relayError = "Enter a new setup code to register this device again."
+        relayDevices = []
+        relayActiveId = nil
+        targets = [ConnectTarget(
+            id: ConnectStore.deviceId, name: name,
+            platform: ConnectStore.platform, form: ConnectStore.form
+        )]
+        activeTargetId = nil
+        remoteQueues.removeAll()
+        if controller?.isConnectMirroring == true || remotePeerId != nil {
+            exitRemoteMirror(restoreLocal: true)
+        }
+    }
+
+    private func startRelayConnection() {
+        guard enabled, let base = relayURL else { return }
+        let address: ConnectRelayAddress
+        do {
+            address = try ConnectRelayAddressParser.parse(base)
+        } catch {
+            relayStatus = .error
+            relayError = (error as? LocalizedError)?.errorDescription ?? "That doesn’t look like a server address."
+            return
+        }
+        guard !relayAuthBlocked else { return }
+        relayReconnectTask?.cancel()
+        relayReconnectTask = nil
+        relayConnectTimeoutTask?.cancel()
+        relayConnectTimeoutTask = nil
+        relayReceiveTask?.cancel()
+        relayReceiveTask = nil
+        let old = relayTask
+        relayTask = nil
+        old?.cancel(with: .goingAway, reason: nil)
+        relaySession?.invalidateAndCancel()
+        relaySession = nil
+
+        relayError = nil
+        relayStatus = .connecting
+        let session = URLSession(configuration: .ephemeral)
+        relaySession = session
+        let task = session.webSocketTask(with: address.socket)
+        task.maximumMessageSize = 8 * 1024 * 1024
+        relayTask = task
+        task.resume()
+
+        let token = relayPendingInvite == nil ? ConnectStore.relayToken : nil
+        let hello = ConnectJSON.relayHello(
+            id: ConnectStore.deviceId,
+            name: name,
+            platform: ConnectStore.platform,
+            form: ConnectStore.form,
+            app: ConnectStore.appVersion,
+            token: token,
+            invite: relayPendingInvite
+        )
+        _ = sendRelayRaw(hello, requireConnected: false)
+
+        relayConnectTimeoutTask = Task { @MainActor [weak self, weak task] in
+            try? await Task.sleep(nanoseconds: 10_000_000_000)
+            guard !Task.isCancelled, let self, let task,
+                  self.relayTask === task, self.relayStatus == .connecting else { return }
+            self.handleRelayTransportFailure(task: task)
+        }
+        relayReceiveTask = Task { @MainActor [weak self, weak task] in
+            guard let self, let task else { return }
+            while !Task.isCancelled {
+                do {
+                    let message = try await task.receive()
+                    guard self.relayTask === task else { return }
+                    let data: Data
+                    switch message {
+                    case .string(let text): data = Data(text.utf8)
+                    case .data(let bytes): data = bytes
+                    @unknown default: continue
+                    }
+                    self.handleRelayIncoming(data)
+                } catch {
+                    if Task.isCancelled { return }
+                    self.handleRelayTransportFailure(task: task)
+                    return
+                }
+            }
+        }
+    }
+
+    private func stopRelayConnection(nextStatus: ConnectRelayStatus, stopPublishing: Bool) {
+        relayReconnectTask?.cancel()
+        relayReconnectTask = nil
+        relayConnectTimeoutTask?.cancel()
+        relayConnectTimeoutTask = nil
+        relayReceiveTask?.cancel()
+        relayReceiveTask = nil
+        let task = relayTask
+        relayTask = nil
+        task?.cancel(with: .goingAway, reason: nil)
+        relaySession?.invalidateAndCancel()
+        relaySession = nil
+        relayReconnectAttempt = 0
+        relayAuthBlocked = false
+        relayPendingInvite = nil
+        relayError = nil
+        relayStatus = nextStatus
+        relayPresence = "foreground"
+        relayDevices = []
+        relayActiveId = nil
+        if stopPublishing { stopPublisher() }
+    }
+
+    @discardableResult
+    private func sendRelayRaw(_ wire: [String: Any], requireConnected: Bool = true) -> Bool {
+        if requireConnected {
+            guard relayStatus == .connected else { return false }
+        }
+        guard let task = relayTask,
+              let data = ConnectJSON.encode(wire),
+              let text = String(data: data, encoding: .utf8) else { return false }
+        sendRelayText(text, task: task)
+        return true
+    }
+
+    @discardableResult
+    private func sendRelay(_ wire: [String: Any]) -> Bool {
+        sendRelayRaw(wire)
+    }
+
+    private func sendRelayTextData(_ data: Data) -> Bool {
+        guard relayStatus == .connected,
+              let task = relayTask,
+              let text = String(data: data, encoding: .utf8) else { return false }
+        sendRelayText(text, task: task)
+        return true
+    }
+
+    private func sendRelayText(_ text: String, task: URLSessionWebSocketTask) {
+        task.send(.string(text)) { [weak self, weak task] error in
+            guard error != nil else { return }
+            Task { @MainActor [weak self, weak task] in
+                guard let self, let task, self.relayTask === task else { return }
+                self.handleRelayTransportFailure(task: task)
+            }
+        }
+    }
+
+    private func handleRelayTransportFailure(task: URLSessionWebSocketTask) {
+        guard relayTask === task else { return }
+        let wasConnected = relayStatus == .connected
+        relayTask = nil
+        relayReceiveTask?.cancel()
+        relayReceiveTask = nil
+        relayConnectTimeoutTask?.cancel()
+        relayConnectTimeoutTask = nil
+        relaySession?.invalidateAndCancel()
+        relaySession = nil
+        guard enabled, isRelayMode, !relayAuthBlocked else {
+            if !enabled || !isRelayMode { relayStatus = .disabled }
+            return
+        }
+        relayStatus = .error
+        relayError = wasConnected
+            ? "Connection to the relay server was lost."
+            : "Can’t reach the relay server. Check Tailscale and the server address."
+        scheduleRelayReconnect()
+    }
+
+    private func scheduleRelayReconnect() {
+        guard enabled, isRelayMode, !relayAuthBlocked else { return }
+        guard relayReconnectTask == nil else { return }
+        let attempt = relayReconnectAttempt
+        relayReconnectAttempt += 1
+        let delay = min(30.0, pow(2.0, Double(min(attempt, 5))))
+        relayReconnectTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard !Task.isCancelled, let self else { return }
+            self.relayReconnectTask = nil
+            guard self.enabled, self.isRelayMode, !self.relayAuthBlocked else { return }
+            self.startRelayConnection()
+        }
+    }
+
+    private func handleRelayIncoming(_ data: Data) {
+        guard let message = ConnectIncoming(data: data) else { return }
+        switch message.type {
+        case "welcome":
+            handleRelayWelcome(message)
+            return
+        case "error":
+            if relayStatus != .connected {
+                handleRelayAuthError(message)
+            } else if message.code == "unplayable" {
+                toast?.show("That track can’t play on this device.", kind: .failure)
+            } else if message.code == "targetOffline" {
+                toast?.show("That device is offline.", kind: .failure)
+            }
+            return
+        default:
+            break
+        }
+        guard relayStatus == .connected else { return }
+        dispatchRelayMessage(message)
+    }
+
+    private func handleRelayWelcome(_ message: ConnectIncoming) {
+        relayConnectTimeoutTask?.cancel()
+        relayConnectTimeoutTask = nil
+        if let token = message.token, !token.isEmpty {
+            ConnectStore.relayToken = token
+            relayPendingInvite = nil
+        }
+        relayStatus = .connected
+        relayError = nil
+        relayAuthBlocked = false
+        relayReconnectAttempt = 0
+        if !suspendedForBackground {
+            startPublisherIfNeeded()
+        }
+        sendRelay(ConnectJSON.presence(phase: relayPresence))
+        sendRelay(ConnectJSON.device(name: name))
+        sendReplaySync(to: [])
+        publish(force: true)
+    }
+
+    private func handleRelayAuthError(_ message: ConnectIncoming) {
+        let code = message.code ?? "error"
+        let detail = message.message
+        relayAuthBlocked = true
+        relayConnectTimeoutTask?.cancel()
+        relayConnectTimeoutTask = nil
+        relayReceiveTask?.cancel()
+        relayReceiveTask = nil
+        let task = relayTask
+        relayTask = nil
+        task?.cancel(with: .goingAway, reason: nil)
+        relaySession?.invalidateAndCancel()
+        relaySession = nil
+        relayPendingInvite = nil
+        if code == "unauthenticated" || code == "revoked" {
+            ConnectStore.relayToken = nil
+        }
+        switch code {
+        case "setupRequired":
+            relayStatus = .needsSetup
+            relayError = "Enter the setup code shown on the relay server."
+        case "inviteInvalid":
+            relayStatus = .needsSetup
+            relayError = detail ?? "That setup code is invalid or has expired."
+        case "unauthenticated", "revoked":
+            relayStatus = .needsSetup
+            relayError = detail ?? "This device is no longer registered. Enter a new setup code."
+        default:
+            relayStatus = .error
+            relayError = detail ?? "The relay server rejected the connection."
+        }
+    }
+
+    private func dispatchRelayMessage(_ message: ConnectIncoming) {
+        switch message.type {
+        case "devices":
+            if let devices = message.devices {
+                relayDevices = devices.relayDevices
+                relayActiveId = devices.activeId
+                targets = devices.targets.filter { $0.connected }
+                ensureSelfTarget()
+                activeTargetId = devices.activeId
+                pendingSelfSelection = false
+                selfSelectionTimeout?.cancel()
+                selfSelectionTimeout = nil
+                reconcileRelayActive(devices.activeId)
+            }
+        case "state":
+            if let state = message.state {
+                handleRelayState(state, sourceId: message.sourceId ?? relayActiveId ?? "")
+            }
+        case "queue":
+            if let queue = message.queue {
+                handleRelayQueue(queue, sourceId: message.sourceId ?? relayActiveId ?? "")
+            }
+        case "control":
+            if let control = message.control {
+                handleControl(control)
+            }
+        case "load":
+            if let load = message.load {
+                let fromId = load.sourceId ?? message.sourceId ?? ""
+                let fromName = load.sourceName ?? relayDeviceName(fromId)
+                handleLoad(
+                    load,
+                    fromName: fromName,
+                    fromId: fromId.isEmpty ? "relay" : fromId,
+                    reply: { [weak self] wire in _ = self?.sendRelay(wire) }
+                )
+            }
+        case "release":
+            handleReleaseMessage()
+        case "replaySync":
+            if let payload = message.replaySync {
+                let peerId = message.sourceId ?? ""
+                guard !peerId.isEmpty, peerId != ConnectStore.deviceId else { return }
+                let localChanged = ListeningStore.shared.receiveReplaySync(from: peerId, payload: payload)
+                if localChanged { sendReplaySync(to: []) }
+            }
+        default:
+            break
+        }
+    }
+
+    private func ensureSelfTarget() {
+        let selfTarget = ConnectTarget(
+            id: ConnectStore.deviceId,
+            name: name,
+            platform: ConnectStore.platform,
+            form: ConnectStore.form,
+            connected: true,
+            presence: relayPresence
+        )
+        if let index = targets.firstIndex(where: { $0.id == ConnectStore.deviceId }) {
+            targets[index] = selfTarget
+        } else {
+            targets.insert(selfTarget, at: 0)
+        }
+    }
+
+    private func reconcileRelayActive(_ activeId: String?) {
+        guard isRelayMode else { return }
+        let selfId = ConnectStore.deviceId
+        if activeId == selfId || activeId == nil {
+            if controller?.isConnectMirroring == true || remotePeerId != nil {
+                exitRemoteMirror(restoreLocal: true)
+            }
+            return
+        }
+        guard let activeId, activeId != selfId else { return }
+        let device = relayDevices.first { $0.id == activeId }
+        let sourceName = device?.name ?? activeId
+        if remotePeerId == activeId {
+            if let state = device?.state {
+                remoteState = state
+                controller?.enterConnectMirror(
+                    sourceId: activeId,
+                    sourceName: sourceName,
+                    state: state,
+                    queue: remoteQueues[activeId]
+                )
+            }
+            return
+        }
+        guard let state = device?.state, state.active else { return }
+        if pendingSelfSelection || activeTargetId == selfId { return }
+        remotePeerId = activeId
+        remoteState = state
+        activeTargetId = activeId
+        controller?.enterConnectMirror(
+            sourceId: activeId,
+            sourceName: sourceName,
+            state: state,
+            queue: remoteQueues[activeId]
+        )
+    }
+
+    private func handleRelayState(_ state: ConnectState, sourceId rawSourceId: String) {
+        let sid = state.sourceId ?? rawSourceId
+        guard !sid.isEmpty, sid != ConnectStore.deviceId else { return }
+        if let index = relayDevices.firstIndex(where: { $0.id == sid }) {
+            relayDevices[index].state = state
+        }
+        if relayActiveId == sid || state.active {
+            if pendingSelfSelection || activeTargetId == ConnectStore.deviceId { return }
+            remotePeerId = sid
+            remoteState = state
+            activeTargetId = sid
+            relayActiveId = sid
+            let sourceName = state.sourceName
+                ?? relayDevices.first(where: { $0.id == sid })?.name
+                ?? "Device"
+            controller?.enterConnectMirror(
+                sourceId: sid,
+                sourceName: sourceName,
+                state: state,
+                queue: remoteQueues[sid]
+            )
+        } else if remotePeerId == sid {
+            exitRemoteMirror(restoreLocal: true)
+        }
+    }
+
+    private func handleRelayQueue(_ queue: ConnectQueue, sourceId rawSourceId: String) {
+        let sid = queue.sourceId ?? rawSourceId
+        guard !sid.isEmpty, sid != ConnectStore.deviceId else { return }
+        remoteQueues[sid] = queue
+        guard remotePeerId == sid, let state = remoteState else { return }
+        let sourceName = state.sourceName
+            ?? relayDevices.first(where: { $0.id == sid })?.name
+            ?? "Device"
+        remoteQueue = queue
+        controller?.enterConnectMirror(
+            sourceId: sid,
+            sourceName: sourceName,
+            state: state,
+            queue: queue
+        )
+    }
+
+    private func relayDeviceName(_ id: String) -> String {
+        if id == ConnectStore.deviceId { return name }
+        return relayDevices.first(where: { $0.id == id })?.name ?? "Device"
+    }
+
+    private func handleReleaseMessage() {
+        guard controller?.isConnectMirroring != true else { return }
+        if let controller, controller.isPlaying || controller.isBuffering {
+            controller.togglePlayPause()
         }
     }
 
@@ -772,11 +1340,16 @@ final class ConnectService {
         switch message.type {
         case "control":
             if let control = message.control {
-                handleControl(control, from: session)
+                handleControl(control)
             }
         case "load":
             if let load = message.load {
-                handleLoad(load, from: session)
+                handleLoad(
+                    load,
+                    fromName: session.peerName,
+                    fromId: session.peerId ?? "pc",
+                    reply: { session.sendSealed($0) }
+                )
             }
         case "state":
             if let state = message.state {
@@ -799,11 +1372,7 @@ final class ConnectService {
                 }
             }
         case "release":
-            if controller?.isConnectMirroring != true {
-                if let controller, controller.isPlaying || controller.isBuffering {
-                    controller.togglePlayPause()
-                }
-            }
+            handleReleaseMessage()
         case "device":
             if let id = session.peerId, let newName = message.name, !newName.isEmpty {
                 ConnectStore.rename(id, name: newName)
@@ -830,7 +1399,7 @@ final class ConnectService {
         }
     }
 
-    private func handleControl(_ control: ConnectControl, from session: ConnectSession) {
+    private func handleControl(_ control: ConnectControl) {
         guard let controller, !controller.isConnectMirroring else { return }
         switch control.action {
         case "play":
@@ -883,19 +1452,22 @@ final class ConnectService {
         default:
             break
         }
-        _ = session
         publishSoon()
     }
 
-    private func handleLoad(_ load: ConnectLoad, from session: ConnectSession) {
+    private func handleLoad(
+        _ load: ConnectLoad,
+        fromName: String,
+        fromId: String,
+        reply: (([String: Any]) -> Void)?
+    ) {
         guard let controller else { return }
         if controller.isConnectMirroring {
             exitRemoteMirror(restoreLocal: false)
         }
-        hubSession = session
         let playable = load.tracks.filter { ConnectProtocol.isPortable($0.id) }
         guard !playable.isEmpty else {
-            session.sendSealed(ConnectJSON.error(code: "unplayable"))
+            reply?(ConnectJSON.error(code: "unplayable"))
             return
         }
         var targetIndex = 0
@@ -914,7 +1486,7 @@ final class ConnectService {
         let target = entries[targetIndex]
         let positionSec = Double(max(0, load.positionMs)) / 1000
         let shouldPlay = load.playing
-        controller.play(entries, at: targetIndex, context: "From \(session.peerName)", contextID: "connect:\(session.peerId ?? "pc")")
+        controller.play(entries, at: targetIndex, context: "From \(fromName)", contextID: "connect:\(fromId)")
         if !shouldPlay, controller.isPlaying || controller.isBuffering {
             controller.togglePlayPause()
         }
@@ -935,7 +1507,15 @@ final class ConnectService {
                 controller.togglePlayPause()
             }
         }
-        toast?.show("Playing here, from \(session.peerName)", kind: .info)
+        toast?.show("Playing here, from \(fromName)", kind: .info)
+        if isRelayMode {
+            remotePeerId = nil
+            remoteState = nil
+            remoteQueue = nil
+            activeTargetId = ConnectStore.deviceId
+            relayActiveId = ConnectStore.deviceId
+            pendingSelfSelection = false
+        }
         publishSoon()
     }
 
@@ -957,6 +1537,10 @@ final class ConnectService {
 
     // MARK: - Publishing this device's playback
 
+    private var publisherDelayMilliseconds: Int {
+        isRelayMode && relayPresence == "background" ? 3000 : 250
+    }
+
     private func startPublisherIfNeeded() {
         guard !suspendedForBackground else { return }
         guard publisher == nil else { return }
@@ -964,7 +1548,8 @@ final class ConnectService {
         publisher = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 self?.publish(force: false)
-                try? await Task.sleep(for: .milliseconds(250))
+                let delay = self?.publisherDelayMilliseconds ?? 250
+                try? await Task.sleep(for: .milliseconds(delay))
             }
         }
     }
@@ -986,9 +1571,28 @@ final class ConnectService {
     }
 
     private func publish(force: Bool) {
-        guard !suspendedForBackground else { return }
-        guard !sessions.isEmpty, let controller else { return }
+        guard !suspendedForBackground, let controller else { return }
         guard !controller.isConnectMirroring else { return }
+        if isRelayMode {
+            guard relayStatus == .connected else { return }
+            let state = snapshotState(controller)
+            _ = sendRelay(state.wire())
+
+            let queue = snapshotQueue(controller)
+            let key = queue.tracks.map { $0.id }.joined(separator: ",") + "@\(queue.index)"
+            if force || key != lastQueueKey {
+                lastQueueKey = key
+                _ = sendRelay(queue.wire())
+            }
+
+            let replayRevision = ListeningStore.shared.localRevision
+            let interval: TimeInterval = relayPresence == "background" ? 10 : 3
+            if replayRevision != lastReplayRevision, Date().timeIntervalSince(lastReplaySentAt) >= interval {
+                sendReplaySync(to: [])
+            }
+            return
+        }
+        guard !sessions.isEmpty else { return }
         let state = snapshotState(controller)
         let stateWire = state.wire()
         for session in sessions.values {
@@ -1013,9 +1617,14 @@ final class ConnectService {
     }
 
     private func sendReplaySync(to targets: [ConnectSession]) {
-        guard !targets.isEmpty, let data = try? JSONEncoder().encode(ListeningStore.shared.replaySyncPayload()) else { return }
-        for session in targets {
-            session.sendSealedPayload(data)
+        guard let data = try? JSONEncoder().encode(ListeningStore.shared.replaySyncPayload()) else { return }
+        if isRelayMode {
+            guard relayStatus == .connected, sendRelayTextData(data) else { return }
+        } else {
+            guard !targets.isEmpty else { return }
+            for session in targets {
+                session.sendSealedPayload(data)
+            }
         }
         lastReplayRevision = ListeningStore.shared.localRevision
         lastReplaySentAt = Date()
@@ -1112,6 +1721,23 @@ extension ConnectService: ConnectRemoteControlling {
     /// Pick a device from the player's picker and let the desktop hub move
     /// playback there (including back to this device).
     func selectDevice(_ targetId: String) {
+        if isRelayMode {
+            guard relayStatus == .connected else { return }
+            selfSelectionTimeout?.cancel()
+            selfSelectionTimeout = nil
+            if targetId == ConnectStore.deviceId {
+                pendingSelfSelection = true
+                selfSelectionTimeout = Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(4))
+                    guard !Task.isCancelled else { return }
+                    self?.pendingSelfSelection = false
+                }
+            } else {
+                pendingSelfSelection = false
+            }
+            _ = sendRelay(ConnectJSON.select(targetId: targetId))
+            return
+        }
         guard let session = hubSession ?? sessions.values.first else { return }
         selfSelectionTimeout?.cancel()
         selfSelectionTimeout = nil
@@ -1175,6 +1801,10 @@ extension ConnectService: ConnectRemoteControlling {
     }
 
     private func sendControl(_ wire: [String: Any]) {
+        if isRelayMode {
+            _ = sendRelay(wire)
+            return
+        }
         (hubSession ?? sessions.values.first)?.sendSealed(wire)
     }
 
@@ -1206,6 +1836,10 @@ extension ConnectService: ConnectRemoteControlling {
             repeatMode: repeatString(controller.repeatMode),
             shuffle: shuffle
         )
+        if isRelayMode {
+            _ = sendRelay(message)
+            return true
+        }
         guard let session = hubSession ?? sessions.values.first else { return true }
         session.sendSealed(message)
         return true

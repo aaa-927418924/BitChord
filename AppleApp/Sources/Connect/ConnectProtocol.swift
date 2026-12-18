@@ -4,9 +4,11 @@ import Foundation
 /// `shared/src/connect/protocol.ts` and `ConnectProtocol.kt`.
 enum ConnectProtocol {
     static let version = 1
+    static let relayVersion = 2
     static let serviceType = "_bitchord._tcp"
     static let defaultPort: UInt16 = 47231
     static let path = "/connect"
+    static let relayPath = "/connect"
     static let queueAhead = 150
     static let queueBehind = 20
 
@@ -104,7 +106,9 @@ struct ConnectState: Equatable {
     var repeatMode: String = "all"
     var shuffle: Bool = false
     var rate: Float = 1
-    /// The device actually playing, when the desktop hub relays another phone.
+    /// Relay mode: server-clock timestamp when positionMs was true.
+    var sentAt: Int? = nil
+    /// The device actually playing, when the hub relays another phone.
     var sourceId: String? = nil
     var sourceName: String? = nil
     var sourcePlatform: String? = nil
@@ -122,6 +126,7 @@ struct ConnectState: Equatable {
         repeatMode: String = "all",
         shuffle: Bool = false,
         rate: Float = 1,
+        sentAt: Int? = nil,
         sourceId: String? = nil,
         sourceName: String? = nil,
         sourcePlatform: String? = nil,
@@ -138,6 +143,7 @@ struct ConnectState: Equatable {
         self.repeatMode = repeatMode
         self.shuffle = shuffle
         self.rate = rate
+        self.sentAt = sentAt
         self.sourceId = sourceId
         self.sourceName = sourceName
         self.sourcePlatform = sourcePlatform
@@ -158,6 +164,7 @@ struct ConnectState: Equatable {
             repeatMode: dict["repeat"] as? String ?? "all",
             shuffle: ConnectJSON.bool(dict["shuffle"]) ?? false,
             rate: ConnectJSON.float(dict["rate"]) ?? 1,
+            sentAt: ConnectJSON.int(dict["sentAt"]),
             sourceId: dict["sourceId"] as? String,
             sourceName: dict["sourceName"] as? String,
             sourcePlatform: dict["sourcePlatform"] as? String,
@@ -180,6 +187,7 @@ struct ConnectState: Equatable {
             "rate": rate,
         ]
         if let track { out["track"] = track.wire() }
+        if let sentAt { out["sentAt"] = sentAt }
         if let sourceId { out["sourceId"] = sourceId }
         if let sourceName { out["sourceName"] = sourceName }
         if let sourcePlatform { out["sourcePlatform"] = sourcePlatform }
@@ -209,12 +217,16 @@ struct ConnectTarget: Identifiable, Equatable, Hashable {
     let name: String
     let platform: String
     let form: String
+    let connected: Bool
+    let presence: String?
 
-    init(id: String, name: String, platform: String, form: String) {
+    init(id: String, name: String, platform: String, form: String, connected: Bool = true, presence: String? = nil) {
         self.id = id
         self.name = name
         self.platform = platform
         self.form = form
+        self.connected = connected
+        self.presence = presence
     }
 
     init?(json: Any?) {
@@ -225,18 +237,45 @@ struct ConnectTarget: Identifiable, Equatable, Hashable {
             id: id,
             name: name,
             platform: dict["platform"] as? String ?? "desktop",
-            form: dict["form"] as? String ?? "laptop"
+            form: dict["form"] as? String ?? "laptop",
+            connected: ConnectJSON.bool(dict["connected"]) ?? true,
+            presence: dict["presence"] as? String
         )
+    }
+}
+
+struct ConnectRelayDevice: Identifiable, Equatable {
+    let id: String
+    var name: String
+    var platform: String
+    var form: String
+    var connected: Bool
+    var presence: String?
+    var state: ConnectState?
+
+    init?(json: Any?) {
+        guard let dict = json as? [String: Any],
+              let id = dict["id"] as? String, !id.isEmpty,
+              let name = dict["name"] as? String else { return nil }
+        self.id = id
+        self.name = name
+        self.platform = dict["platform"] as? String ?? "desktop"
+        self.form = dict["form"] as? String ?? "laptop"
+        self.connected = ConnectJSON.bool(dict["connected"]) ?? true
+        self.presence = dict["presence"] as? String
+        self.state = ConnectState(json: dict["state"])
     }
 }
 
 struct ConnectDevices {
     var targets: [ConnectTarget]
+    var relayDevices: [ConnectRelayDevice]
     var activeId: String?
 
     init?(json: Any?) {
         guard let dict = json as? [String: Any], let list = dict["targets"] as? [Any] else { return nil }
         targets = list.compactMap { ConnectTarget(json: $0) }
+        relayDevices = list.compactMap { ConnectRelayDevice(json: $0) }
         activeId = dict["activeId"] as? String
     }
 }
@@ -248,6 +287,8 @@ struct ConnectLoad {
     var playing: Bool
     var repeatMode: String?
     var shuffle: Bool?
+    var sourceId: String?
+    var sourceName: String?
 }
 
 struct ConnectControl {
@@ -286,6 +327,10 @@ struct ConnectIncoming {
     var app: String? { raw["app"] as? String }
     var nonce: String? { raw["nonce"] as? String }
     var known: Bool? { ConnectJSON.bool(raw["known"]) }
+    var token: String? { raw["token"] as? String }
+    var phase: String? { raw["phase"] as? String }
+    var sourceId: String? { raw["sourceId"] as? String }
+    var deviceId: String? { raw["deviceId"] as? String }
     var code: String? { raw["code"] as? String }
     var message: String? { raw["message"] as? String }
     var pub: String? { raw["pub"] as? String }
@@ -311,7 +356,9 @@ struct ConnectIncoming {
             positionMs: positionMs ?? 0,
             playing: playing ?? false,
             repeatMode: repeatMode,
-            shuffle: shuffle
+            shuffle: shuffle,
+            sourceId: raw["sourceId"] as? String,
+            sourceName: raw["sourceName"] as? String
         )
     }
     var state: ConnectState? { ConnectState(json: raw) }
@@ -389,6 +436,37 @@ enum ConnectJSON {
 
     static func ready(name: String) -> [String: Any] {
         ["t": "ready", "name": name]
+    }
+
+    static func relayHello(
+        id: String,
+        name: String,
+        platform: String,
+        form: String,
+        app: String,
+        token: String?,
+        invite: String?
+    ) -> [String: Any] {
+        var out: [String: Any] = [
+            "t": "hello",
+            "v": ConnectProtocol.relayVersion,
+            "id": id,
+            "name": name,
+            "platform": platform,
+            "form": form,
+            "app": app,
+        ]
+        if let token, !token.isEmpty { out["token"] = token }
+        if let invite, !invite.isEmpty { out["invite"] = invite }
+        return out
+    }
+
+    static func presence(phase: String) -> [String: Any] {
+        ["t": "presence", "phase": phase]
+    }
+
+    static func revoke(deviceId: String) -> [String: Any] {
+        ["t": "revoke", "deviceId": deviceId]
     }
 
     static func error(code: String, message: String? = nil) -> [String: Any] {
