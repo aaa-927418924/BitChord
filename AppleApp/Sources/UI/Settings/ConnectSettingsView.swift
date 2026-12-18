@@ -262,7 +262,7 @@ struct ConnectSettingsView: View {
                             }
                             Text(relayDeviceStatus(device))
                                 .font(.caption)
-                                .foregroundStyle(device.connected ? Color.green : Color.secondary)
+                                .foregroundStyle(device.connected ? Color.green : Color.gray)
                         }
                         Spacer()
                         if device.id != ConnectStore.deviceId {
