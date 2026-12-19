@@ -45,11 +45,16 @@ final class FavoriteSongsStore {
     private func fetchEntries(browseId: String, force: Bool) async throws -> [Entry] {
         var page = try await InnertubeDetail.shared.browse(browseId: browseId, force: force)
         var entries: [Entry] = []
+        var seenVideos = Set<String>()
+        var seenTokens = Set<String>()
         while true {
-            entries.append(contentsOf: page.songs.map {
-                Entry(videoId: $0.videoId, setVideoId: $0.setVideoId)
-            })
-            guard let token = page.continuation, !token.isEmpty else { return entries }
+            for song in page.songs where song.setVideoId != nil {
+                guard seenVideos.insert(song.videoId).inserted else { continue }
+                entries.append(Entry(videoId: song.videoId, setVideoId: song.setVideoId))
+            }
+            guard let token = page.continuation, !token.isEmpty, seenTokens.insert(token).inserted else {
+                return entries
+            }
             page = try await InnertubeDetail.shared.more(token: token)
         }
     }

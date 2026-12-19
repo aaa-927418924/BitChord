@@ -30,23 +30,28 @@ object DetailBridge {
                 Innertube.checkSession(generation)
                 val response = Innertube.browse(browseId)
                 val header = InnertubeParser.parseBrowseHeader(response)
-                val songs = InnertubeParser.collectSongsDeep(response)
+                val allSongs = InnertubeParser.collectSongsDeep(response)
                 val description = InnertubeParser.parseDescription(response)
                 val playlistShelf = InnertubeParser.parsePlaylistShelf(response)
                 val library = InnertubeParser.parseLibraryState(response)
                 val owned = InnertubeParser.parsePlaylistOwned(response)
+                val isPlaylist = browseId.startsWith("VL") || browseId.startsWith("PL")
 
                 val page = DetailPage(
                     browseId = browseId,
                     title = header?.title ?: "",
                     subtitle = header?.subtitle ?: "",
                     thumbnailUrl = header?.thumbnailUrl,
-                    songs = playlistShelf?.songs ?: songs,
+                    songs = playlistShelf?.songs
+                        ?: if (isPlaylist) allSongs.filter { it.setVideoId != null } else allSongs,
                     type = browseTypeOf(browseId),
                     sections = emptyList(),
                     description = description,
-                    continuation = playlistShelf?.continuation
-                        ?: InnertubeParser.continuationToken(response),
+                    continuation = when {
+                        playlistShelf != null -> playlistShelf.continuation
+                        isPlaylist -> null
+                        else -> InnertubeParser.continuationToken(response)
+                    },
                     suggestedSongs = playlistShelf?.suggested.orEmpty(),
                     libraryPlaylistId = library?.playlistId,
                     librarySaved = library?.saved,
@@ -109,8 +114,11 @@ object DetailBridge {
                     subtitle = "",
                     thumbnailUrl = null,
                     songs = songs,
-                    continuation = playlistShelf?.continuation
-                        ?: InnertubeParser.continuationToken(response),
+                    continuation = if (playlistShelf != null) {
+                        playlistShelf.continuation
+                    } else {
+                        InnertubeParser.continuationToken(response)
+                    },
                     suggestedSongs = playlistShelf?.suggested.orEmpty(),
                 )
                 Innertube.checkSession(generation)

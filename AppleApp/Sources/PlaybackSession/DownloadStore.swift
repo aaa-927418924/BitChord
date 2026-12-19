@@ -419,8 +419,10 @@ final class DownloadStore {
     /// not arrived (upstream's `downloadedCopyOf`).
     func savedEntries(for browseId: String) -> [QueueEntry] {
         guard let owner = index.owners[collectionId(browseId)] else { return [] }
+        var seenRequests = Set<String>()
         return owner.requests.compactMap { request in
-            index.bindings[request].flatMap { index.assets[$0]?.entry }
+            guard seenRequests.insert(request).inserted else { return nil }
+            return index.bindings[request].flatMap { index.assets[$0]?.entry }
         }
     }
 
@@ -442,18 +444,25 @@ final class DownloadStore {
         defer { syncs.remove(ownerId) }
         do {
             var page = try await InnertubeDetail.shared.browse(browseId: browseId, force: true)
+            var songs = page.songs
+            var knownSongs = Set(songs.map(\.videoId))
             var seen: Set<String> = []
             while let token = page.continuation, !token.isEmpty {
                 guard generation == PageSession.generation(), !Task.isCancelled else { return .ignoredLocalTrack }
                 guard seen.insert(token).inserted else { throw CocoaError(.fileReadCorruptFile) }
                 let extra = try await InnertubeDetail.shared.more(token: token)
-                page.songs += extra.songs; page.continuation = extra.continuation
+                for song in extra.songs where knownSongs.insert(song.videoId).inserted {
+                    songs.append(song)
+                }
+                page.continuation = extra.continuation
             }
             guard accountId == scope, generation == PageSession.generation() else { return .ignoredLocalTrack }
             let quality = PlatformSettings.shared.getString(key: "download_quality", default: "LOSSLESS")
             var requests: [String] = []
-            for song in page.songs {
+            var seenRequests = Set<String>()
+            for song in songs {
                 let entry = song.asEntry(fallbackArt: page.thumbnailUrl), id = requestId(entry, quality: quality)
+                guard seenRequests.insert(id).inserted else { continue }
                 requests.append(id); _ = enqueue(entry, quality: quality)
             }
             index.owners[ownerId] = Owner(id: ownerId, browseId: browseId, accountId: scope, title: page.title, requests: requests)
