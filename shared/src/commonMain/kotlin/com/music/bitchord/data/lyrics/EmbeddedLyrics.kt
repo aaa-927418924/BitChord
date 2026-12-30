@@ -13,16 +13,13 @@ object EmbeddedLyrics {
     suspend fun forPath(path: String): List<LyricLineDto>? {
         if (path.isBlank()) return null
         // The `<stem>.lrc` beside the file first, then the container's own tags.
-        //
-        // `LyricsTagBridge` writes that sidecar on every download and nothing
-        // ever read it back, so a downloaded track's lyrics were invisible
-        // offline and the app went to the network again for something already
-        // on disk. Upstream prefers its sidecar for the same reason: what the
-        // download found is richer than what a container search recovers.
+        // Prefer enhanced LRC when it carries word timings, and keep plain/timed
+        // LRC as the fallback for older sidecars.
         val raw = sidecar(path)
             ?: runCatching { readFileHead(path, MAX_TAG_BYTES)?.let(::fromBytes) }.getOrNull()
             ?: return null
-        return LrcLib.parseLrc(raw).takeIf { lines -> lines.any { it.text.isNotBlank() } }
+        val lines = EnhancedLrc.parse(raw).ifEmpty { LrcLib.parseLrc(raw) }
+        return lines.takeIf { parsed -> parsed.any { it.text.isNotBlank() } }
             ?.withBackgroundVocals()
     }
 

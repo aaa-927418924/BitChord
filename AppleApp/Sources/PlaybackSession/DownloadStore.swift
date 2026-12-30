@@ -356,6 +356,25 @@ final class DownloadStore {
         }
     }
     func provenance(for path: String) -> String? { index.assets.values.first { canonicalPath($0.path) == canonicalPath(path) }?.youtubeVideoId }
+    /// The local audio path behind an entry, whether it was opened as a local
+    /// row or as a YouTube song whose file exists in the download store.
+    func downloadedAudioPath(for entry: QueueEntry) -> String? {
+        if entry.isLocal, !entry.source.isEmpty, !entry.source.hasPrefix("http"),
+           FileManager.default.fileExists(atPath: entry.source) {
+            return entry.source
+        }
+        let key = entryKey(entry)
+        let canonicalSource = entry.source.isEmpty ? "" : canonicalPath(entry.source)
+        let candidates = index.assets.values.filter { asset in
+            (asset.entry.source == entry.source && asset.entry.id == entry.id) ||
+                asset.entryKeys?.contains(key) == true ||
+                (!canonicalSource.isEmpty && canonicalPath(asset.path) == canonicalSource) ||
+                (entry.videoId != nil && asset.youtubeVideoId == entry.videoId)
+        }
+        return candidates.sorted { ($0.lossless ? Int.max : $0.kbps) > ($1.lossless ? Int.max : $1.kbps) }.first {
+            FileManager.default.fileExists(atPath: $0.path)
+        }?.path
+    }
     /// Older downloads retain their files, but automatic substitutions must
     /// establish audio identity before being reused for a YouTube selection.
     func playbackAsset(for entry: QueueEntry, onlyOriginal: Bool = false) async -> Asset? {

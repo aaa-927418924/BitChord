@@ -12,6 +12,23 @@ import AppKit
 
 // Lyrics: fetching, providers, per-track choice and alignment.
 extension PlaybackController {
+    /// The audio file on this device whose lyrics can be read offline, whether
+    /// the queue row is a local file or a downloaded YouTube collection song.
+    private func localAudioFileForLyrics(_ entry: QueueEntry) -> String? {
+        if entry.isLocal, !entry.source.isEmpty, !entry.source.hasPrefix("http"),
+           FileManager.default.fileExists(atPath: entry.source) {
+            return entry.source
+        }
+        if let saved = DownloadStore.shared.downloadedAudioPath(for: entry) {
+            return saved
+        }
+        if resolvedOrigin[entry.id] == .local, let loaded = loadedSourcePath,
+           !loaded.isEmpty, !loaded.hasPrefix("http"), FileManager.default.fileExists(atPath: loaded) {
+            return loaded
+        }
+        return nil
+    }
+
     func fetchLyrics(for entry: QueueEntry) {
         lyricsAlignmentTask?.cancel()
         lyricsAlignmentTask = nil
@@ -38,10 +55,20 @@ extension PlaybackController {
         // A remote library's file is "local" in the sense that it needs no download,
         // but its `source` is an `https` address and cannot be opened for tags. Asking
         // again here is what keeps a remote row from trying to read a URL as a file.
-        let localPath = entry.isLocal && !entry.source.isEmpty && !entry.source.hasPrefix("http")
-            ? entry.source
-            : nil
         let allowNetwork = PlatformSettings.shared.getBoolean(key: "synced_lyrics", default: true)
+        if DownloadStore.shared.restoring, !entry.isLocal {
+            lyricsLoading = true
+            Task { @MainActor [weak self] in
+                await DownloadStore.shared.waitUntilReady()
+                guard let self,
+                      self.current?.id == entry.id,
+                      self.lyricsRequestGeneration == requestGeneration
+                else { return }
+                self.fetchLyrics(for: entry)
+            }
+            return
+        }
+        let localPath = localAudioFileForLyrics(entry)
         if !allowNetwork, localPath == nil {
             // Not a search that found nothing — a search that was never going to
             // be made, because the listener has lyrics off. "Unavailable" would

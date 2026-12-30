@@ -53,7 +53,8 @@ object LyricsTagBridge {
                 LyricsTag.forTrack(videoId, title, artist, durationMs, album)
             }.getOrNull()
             if (found != null) {
-                runCatching { writeUtf8File(sidecarPath(audioPath), found.plain) }
+                val sidecar = found.enhanced ?: found.plain
+                runCatching { writeUtf8File(sidecarPath(audioPath), sidecar) }
             }
             callback.onResult(found?.plain, found?.enhanced)
         }

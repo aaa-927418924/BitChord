@@ -228,8 +228,17 @@ struct UserPlaylistDTO: Codable, Identifiable, Hashable {
     let title: String
     let subtitle: String
     let thumbnailUrl: String?
+    /// Set when a local collection already knows the exact browseId it was saved under.
+    private let explicitBrowseId: String?
+    init(playlistId: String, title: String, subtitle: String, thumbnailUrl: String?, browseId: String? = nil) {
+        self.playlistId = playlistId
+        self.title = title
+        self.subtitle = subtitle
+        self.thumbnailUrl = thumbnailUrl
+        self.explicitBrowseId = browseId
+    }
     var id: String { playlistId }
-    var browseId: String { playlistId.hasPrefix("VL") ? playlistId : "VL\(playlistId)" }
+    var browseId: String { explicitBrowseId ?? (playlistId.hasPrefix("VL") ? playlistId : "VL\(playlistId)") }
 }
 
 struct SongMenuDTO: Codable {

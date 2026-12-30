@@ -48,6 +48,9 @@ struct RootView: View {
     /// The listener's own playlists, listed in the iPad's sidebar as Music
     /// lists them.
     @State private var sidebarPlaylists: [UserPlaylistDTO] = []
+    /// Offline collections saved to this device stay in the iPad sidebar even
+    /// when YouTube's playlist fetch is unavailable.
+    @State private var sidebarDownloads = DownloadStore.shared
     /// The sidebar playlist row being passed through to Library > Playlists.
     @State private var passingPlaylist: String?
     /// Each iPad tab's page history; a playlist chosen in the sidebar is pushed
@@ -365,8 +368,35 @@ struct RootView: View {
         }
     }
 
+    private var downloadedSidebarPlaylists: [UserPlaylistDTO] {
+        sidebarDownloads.collections.compactMap { owner in
+            guard let browseId = owner.browseId, !browseId.isEmpty,
+                  !sidebarDownloads.savedEntries(for: browseId).isEmpty else { return nil }
+            let playlistId = browseId.hasPrefix("VL") ? String(browseId.dropFirst(2)) : browseId
+            return UserPlaylistDTO(playlistId: playlistId, title: owner.title, subtitle: "", thumbnailUrl: nil, browseId: browseId)
+        }
+    }
+
+    /// Online playlists first in YouTube's order, then downloaded collections
+    /// the account list did not include (offline, signed out, or private).
+    private var allSidebarPlaylists: [UserPlaylistDTO] {
+        var seen = Set<String>()
+        var result: [UserPlaylistDTO] = []
+        for playlist in sidebarPlaylists {
+            if seen.insert(HiddenPlaylistsStore.normalize(playlist.playlistId)).inserted {
+                result.append(playlist)
+            }
+        }
+        for playlist in downloadedSidebarPlaylists {
+            if seen.insert(HiddenPlaylistsStore.normalize(playlist.playlistId)).inserted {
+                result.append(playlist)
+            }
+        }
+        return result
+    }
+
     private var visibleSidebarPlaylists: [UserPlaylistDTO] {
-        sidebarPlaylists.filter { !hiddenPlaylists.isHidden($0.playlistId) }
+        allSidebarPlaylists.filter { !hiddenPlaylists.isHidden($0.playlistId) }
     }
 
     private func loadSidebarPlaylists() async {
@@ -820,7 +850,7 @@ struct RootView: View {
     /// Opens a sidebar playlist inside Library > Playlists, pushed on that tab's
     /// history so back returns to the list.
     private func openSidebarPlaylist(_ id: String) {
-        guard let playlist = sidebarPlaylists.first(where: { $0.playlistId == id }) else { return }
+        guard let playlist = allSidebarPlaylists.first(where: { $0.playlistId == id }) else { return }
         pageHistories.navigator(RootPage.tab(.libraryPlaylists)).path = [PushRoute(id: UUID()) {
             AnyView(DetailView(browseId: playlist.browseId, initialTitle: playlist.title))
         }]
